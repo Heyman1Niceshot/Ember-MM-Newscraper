@@ -30,6 +30,9 @@ Public Class ModulesManager
     Shared logger As Logger = LogManager.GetCurrentClassLogger()
 
     Public Shared AssemblyList As New List(Of AssemblyListItem)
+    'Dependency DLLs found in the module folders. They are loaded only when a module asks for them (see ResolveAssembly)
+    Public Shared DependencyList As New List(Of DependencyListItem)
+    Private Shared ReadOnly AssemblyListLock As New Object
     Public Shared VersionList As New List(Of VersionItem)
 
     Public externalGenericModules As New List(Of _externalGenericModuleClass)
@@ -250,14 +253,37 @@ Public Class ModulesManager
 
         If Directory.Exists(moduleLocation) Then
             'add each .dll file to AssemblyList
+            'Only the module DLLs themselves (scraper.* and generic.*) are loaded and scanned for module types.
+            'All other DLLs are dependencies: remember where they are and load them on demand in ResolveAssembly.
+            'Loading and scanning every DLL (135 files) was the biggest part of the startup time.
             For Each inDir In Directory.GetDirectories(moduleLocation)
                 For Each inFile As String In Directory.GetFiles(inDir, "*.dll")
-                    Dim nAssembly As Reflection.Assembly = Reflection.Assembly.LoadFile(inFile)
-                    AssemblyList.Add(New AssemblyListItem With {.Assembly = nAssembly, .AssemblyName = nAssembly.GetName.Name, .AssemblyVersion = nAssembly.GetName().Version})
+                    Dim strFileName As String = Path.GetFileName(inFile)
+                    If strFileName.StartsWith("scraper.", StringComparison.OrdinalIgnoreCase) OrElse
+                        strFileName.StartsWith("generic.", StringComparison.OrdinalIgnoreCase) Then
+                        Dim nAssembly As Reflection.Assembly = Reflection.Assembly.LoadFile(inFile)
+                        SyncLock AssemblyListLock
+                            AssemblyList.Add(New AssemblyListItem With {.Assembly = nAssembly, .AssemblyName = nAssembly.GetName.Name, .AssemblyVersion = nAssembly.GetName().Version, .IsModule = True})
+                        End SyncLock
+                    Else
+                        Try
+                            Dim nName As Reflection.AssemblyName = Reflection.AssemblyName.GetAssemblyName(inFile)
+                            SyncLock AssemblyListLock
+                                DependencyList.Add(New DependencyListItem With {.AssemblyName = nName.Name, .AssemblyVersion = nName.Version, .FilePath = inFile})
+                            End SyncLock
+                        Catch ex As Exception
+                            'not a .NET assembly (native DLL), nothing to resolve
+                            logger.Trace(String.Format("[ModulesManager] [LoadModules] Skipped non .NET file: {0}", inFile))
+                        End Try
+                    End If
                 Next
             Next
 
-            For Each tAssemblyItem As AssemblyListItem In AssemblyList
+            Dim lstModuleAssemblies As List(Of AssemblyListItem)
+            SyncLock AssemblyListLock
+                lstModuleAssemblies = AssemblyList.Where(Function(f) f.IsModule).ToList
+            End SyncLock
+            For Each tAssemblyItem As AssemblyListItem In lstModuleAssemblies
                 'Loop through each of the assemeblies type
                 For Each fileType As Type In tAssemblyItem.Assembly.GetTypes
 
@@ -1929,6 +1955,44 @@ Public Class ModulesManager
         RaiseEvent GenericEvent(mType, _params)
     End Sub
 
+    ''' <summary>
+    ''' Finds an assembly requested by a module: first among the loaded ones, then loads it on demand from the module folders
+    ''' </summary>
+    ''' <param name="strName">Simple assembly name</param>
+    ''' <param name="strVersion">Requested version, or empty</param>
+    Public Shared Function ResolveAssembly(ByVal strName As String, ByVal strVersion As String) As Reflection.Assembly
+        SyncLock AssemblyListLock
+            If Not String.IsNullOrEmpty(strVersion) Then
+                Dim nLoaded = AssemblyList.FirstOrDefault(Function(y) y.AssemblyName = strName AndAlso y.AssemblyVersion IsNot Nothing AndAlso y.AssemblyVersion.ToString = strVersion).Assembly
+                If nLoaded IsNot Nothing Then Return nLoaded
+                Dim nDependency = DependencyList.FirstOrDefault(Function(y) y.AssemblyName = strName AndAlso y.AssemblyVersion IsNot Nothing AndAlso y.AssemblyVersion.ToString = strVersion)
+                If nDependency IsNot Nothing Then Return LoadDependency(nDependency)
+            End If
+
+            Dim nLoadedByName = AssemblyList.FirstOrDefault(Function(y) y.AssemblyName = strName).Assembly
+            If nLoadedByName IsNot Nothing Then Return nLoadedByName
+            Dim nDependencyByName = DependencyList.FirstOrDefault(Function(y) y.AssemblyName = strName)
+            If nDependencyByName IsNot Nothing Then Return LoadDependency(nDependencyByName)
+
+            Dim strShortName As String = strName.Split(Convert.ToChar("."))(0)
+            Return AssemblyList.FirstOrDefault(Function(y) y.AssemblyName = strShortName).Assembly
+        End SyncLock
+    End Function
+
+    Private Shared Function LoadDependency(ByVal tDependency As DependencyListItem) As Reflection.Assembly
+        Try
+            Dim nAssembly As Reflection.Assembly = Reflection.Assembly.LoadFile(tDependency.FilePath)
+            AssemblyList.Add(New AssemblyListItem With {.Assembly = nAssembly, .AssemblyName = nAssembly.GetName.Name, .AssemblyVersion = nAssembly.GetName().Version, .IsModule = False})
+            DependencyList.Remove(tDependency)
+            logger.Trace(String.Format("[ModulesManager] [LoadDependency] Loaded on demand: {0}", tDependency.FilePath))
+            Return nAssembly
+        Catch ex As Exception
+            logger.Error(ex, New StackFrame().GetMethod().Name)
+            DependencyList.Remove(tDependency)
+            Return Nothing
+        End Try
+    End Function
+
 #End Region 'Methods
 
 #Region "Nested Types"
@@ -1940,10 +2004,23 @@ Public Class ModulesManager
         Public Assembly As Reflection.Assembly
         Public AssemblyName As String
         Public AssemblyVersion As Version
+        Public IsModule As Boolean
 
 #End Region 'Fields
 
     End Structure
+
+    Class DependencyListItem
+
+#Region "Fields"
+
+        Public AssemblyName As String
+        Public AssemblyVersion As Version
+        Public FilePath As String
+
+#End Region 'Fields
+
+    End Class
 
     Structure VersionItem
 

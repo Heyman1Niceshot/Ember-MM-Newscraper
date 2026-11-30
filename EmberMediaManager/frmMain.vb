@@ -13440,18 +13440,10 @@ Public Class frmMain
     End Sub
 
     Function MyResolveEventHandler(ByVal sender As Object, ByVal args As ResolveEventArgs) As [Assembly]
-        Dim asm As Assembly = Nothing
         Dim name As String = args.Name.Split(Convert.ToChar(","))(0)
         Dim version As Match = Regex.Match(args.Name.ToLower, "version=(.*?),")
-        If version.Success Then
-            asm = ModulesManager.AssemblyList.FirstOrDefault(Function(y) y.AssemblyName = name AndAlso y.AssemblyVersion.ToString = version.Groups(1).Value).Assembly
-        Else
-            asm = ModulesManager.AssemblyList.FirstOrDefault(Function(y) y.AssemblyName = name).Assembly
-        End If
-        If asm Is Nothing Then
-            asm = ModulesManager.AssemblyList.FirstOrDefault(Function(y) y.AssemblyName = name.Split(Convert.ToChar("."))(0)).Assembly
-        End If
-        Return asm
+        'Module dependencies are loaded on demand (see ModulesManager.LoadModules)
+        Return ModulesManager.ResolveAssembly(name, If(version.Success, version.Groups(1).Value, String.Empty))
     End Function
 
     Private Sub cmnuMovieOpenFolder_Click(ByVal sender As Object, ByVal e As EventArgs) Handles cmnuMovieOpenFolder.Click
@@ -16891,6 +16883,12 @@ Public Class frmMain
                 mnuItem.ForeColor = If(nSource.Exclude, Color.Gray, Color.Black)
             Next
 
+            'Quick add of a new movie source from the Update Library dropdown
+            If mnuUpdateMovies.DropDownItems.Count > 0 Then mnuUpdateMovies.DropDownItems.Add(New ToolStripSeparator)
+            mnuUpdateMovies.DropDownItems.Add("Add Movie Folder...", Nothing, New EventHandler(AddressOf AddSourceClick_Movie))
+            If cmnuTrayUpdateMovies.DropDownItems.Count > 0 Then cmnuTrayUpdateMovies.DropDownItems.Add(New ToolStripSeparator)
+            cmnuTrayUpdateMovies.DropDownItems.Add("Add Movie Folder...", Nothing, New EventHandler(AddressOf AddSourceClick_Movie))
+
             'Load source list for tv shows
             mnuUpdateShows.DropDownItems.Clear()
             cmnuTrayUpdateShows.DropDownItems.Clear()
@@ -16906,6 +16904,12 @@ Public Class frmMain
                 mnuItem.Tag = nSource.ID
                 mnuItem.ForeColor = If(nSource.Exclude, Color.Gray, Color.Black)
             Next
+
+            'Quick add of a new tv show source from the Update Library dropdown
+            If mnuUpdateShows.DropDownItems.Count > 0 Then mnuUpdateShows.DropDownItems.Add(New ToolStripSeparator)
+            mnuUpdateShows.DropDownItems.Add("Add TV Show Folder...", Nothing, New EventHandler(AddressOf AddSourceClick_TV))
+            If cmnuTrayUpdateShows.DropDownItems.Count > 0 Then cmnuTrayUpdateShows.DropDownItems.Add(New ToolStripSeparator)
+            cmnuTrayUpdateShows.DropDownItems.Add("Add TV Show Folder...", Nothing, New EventHandler(AddressOf AddSourceClick_TV))
 
             'Load filter list DataFields for movies
             clbFilterDataFields_Movies.Items.Clear()
@@ -18019,6 +18023,38 @@ Public Class frmMain
 
         Using dSettings As New dlgSettings
             Invoke(New MySettingsShow(AddressOf SettingsShow), dSettings)
+        End Using
+    End Sub
+
+    ''' <summary>
+    ''' Opens the movie source dialog from the Update Library dropdown and scans the new source right away
+    ''' </summary>
+    Private Sub AddSourceClick_Movie(ByVal sender As Object, ByVal e As EventArgs)
+        Dim lstExistingIDs As List(Of Long) = Master.DB.LoadAll_Sources_Movie.Select(Function(f) f.ID).ToList
+        Using dSource As New dlgSourceMovie
+            If dSource.ShowDialog = DialogResult.OK Then
+                Dim nNewSource As Database.DBSource = Master.DB.LoadAll_Sources_Movie.FirstOrDefault(Function(f) Not lstExistingIDs.Contains(f.ID))
+                SetMenus(True)
+                If nNewSource IsNot Nothing AndAlso Not nNewSource.Exclude Then
+                    LoadMedia(New Structures.ScanOrClean With {.Movies = True}, nNewSource.ID)
+                End If
+            End If
+        End Using
+    End Sub
+
+    ''' <summary>
+    ''' Opens the tv show source dialog from the Update Library dropdown and scans the new source right away
+    ''' </summary>
+    Private Sub AddSourceClick_TV(ByVal sender As Object, ByVal e As EventArgs)
+        Dim lstExistingIDs As List(Of Long) = Master.DB.LoadAll_Sources_TVShow.Select(Function(f) f.ID).ToList
+        Using dSource As New dlgSourceTVShow
+            If dSource.ShowDialog = DialogResult.OK Then
+                Dim nNewSource As Database.DBSource = Master.DB.LoadAll_Sources_TVShow.FirstOrDefault(Function(f) Not lstExistingIDs.Contains(f.ID))
+                SetMenus(True)
+                If nNewSource IsNot Nothing AndAlso Not nNewSource.Exclude Then
+                    LoadMedia(New Structures.ScanOrClean With {.TV = True}, nNewSource.ID)
+                End If
+            End If
         End Using
     End Sub
 

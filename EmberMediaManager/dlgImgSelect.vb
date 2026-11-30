@@ -54,6 +54,12 @@ Public Class dlgImgSelect
 
     Private lblListImage_DiscType() As Label
     Private lblListImage_Language() As Label
+    'Language filter for the image list
+    Private cbListImageLanguage As ComboBox
+    Private iListImage_Count As Integer = 0
+    Private bListImageLanguageFilling As Boolean = False
+    Private strListImageLanguageFilter As String = String.Empty
+    Private Const strListImageNoLanguage As String = "(no language)"
     Private lblListImageList_Resolution() As Label
     Private lblListImage_Scraper() As Label
     Private pbListImage_Image() As PictureBox
@@ -234,7 +240,103 @@ Public Class dlgImgSelect
         AddHandler MouseWheel, AddressOf MouseWheelEvent
         Functions.PNLDoubleBuffer(pnlImgSelectMain)
         Setup()
+        CreateLanguageFilter()
     End Sub
+
+    ''' <summary>
+    ''' Adds a "Language" filter dropdown to the bottom bar, left of the OK button
+    ''' </summary>
+    Private Sub CreateLanguageFilter()
+        Dim flpLanguage As New FlowLayoutPanel With {
+            .AutoSize = True,
+            .Anchor = AnchorStyles.Left,
+            .FlowDirection = FlowDirection.LeftToRight,
+            .Margin = New Padding(3, 0, 3, 0),
+            .WrapContents = False}
+        Dim lblLanguage As New Label With {
+            .AutoSize = True,
+            .Anchor = AnchorStyles.Left,
+            .Margin = New Padding(3, 7, 3, 0),
+            .Text = "Language:"}
+        cbListImageLanguage = New ComboBox With {
+            .DropDownStyle = ComboBoxStyle.DropDownList,
+            .Width = 200}
+        flpLanguage.Controls.Add(lblLanguage)
+        flpLanguage.Controls.Add(cbListImageLanguage)
+        tblImgSelectBottom.Controls.Add(flpLanguage, 0, 0)
+        AddHandler cbListImageLanguage.SelectedIndexChanged, AddressOf cbListImageLanguage_SelectedIndexChanged
+    End Sub
+
+    Private Sub cbListImageLanguage_SelectedIndexChanged(sender As Object, e As EventArgs)
+        If bListImageLanguageFilling OrElse cbListImageLanguage.SelectedItem Is Nothing Then Return
+        strListImageLanguageFilter = DirectCast(cbListImageLanguage.SelectedItem, ListImageLanguageItem).Language
+        ApplyLanguageFilter()
+    End Sub
+
+    Private Function GetListImageLanguage(ByVal iIndex As Integer) As String
+        Dim strLanguage As String = DirectCast(pnlListImage_Panel(iIndex).Tag, iTag).Image.LongLang
+        Return If(String.IsNullOrWhiteSpace(strLanguage), strListImageNoLanguage, strLanguage.Trim)
+    End Function
+
+    Private Function IsListImageValid(ByVal iIndex As Integer) As Boolean
+        Return iIndex < iListImage_Count AndAlso pnlListImage_Panel IsNot Nothing AndAlso iIndex < pnlListImage_Panel.Length AndAlso
+            pnlListImage_Panel(iIndex) IsNot Nothing AndAlso Not pnlListImage_Panel(iIndex).IsDisposed AndAlso pnlListImage_Panel(iIndex).Tag IsNot Nothing
+    End Function
+
+    Private Function IsListImageShown(ByVal iIndex As Integer) As Boolean
+        If Not IsListImageValid(iIndex) Then Return False
+        Return String.IsNullOrEmpty(strListImageLanguageFilter) OrElse GetListImageLanguage(iIndex) = strListImageLanguageFilter
+    End Function
+
+    ''' <summary>
+    ''' Fills the language dropdown with the languages of the images in the current list (with counts)
+    ''' and keeps the chosen language if the new list has it, otherwise falls back to "All"
+    ''' </summary>
+    Private Sub UpdateLanguageFilter()
+        If cbListImageLanguage Is Nothing Then Return
+        Dim dicLanguages As New SortedDictionary(Of String, Integer)(StringComparer.OrdinalIgnoreCase)
+        For iIndex As Integer = 0 To iListImage_Count - 1
+            If IsListImageValid(iIndex) Then
+                Dim strLanguage As String = GetListImageLanguage(iIndex)
+                If dicLanguages.ContainsKey(strLanguage) Then
+                    dicLanguages(strLanguage) += 1
+                Else
+                    dicLanguages.Add(strLanguage, 1)
+                End If
+            End If
+        Next
+
+        bListImageLanguageFilling = True
+        cbListImageLanguage.BeginUpdate()
+        cbListImageLanguage.Items.Clear()
+        cbListImageLanguage.Items.Add(New ListImageLanguageItem With {.Language = String.Empty, .Text = String.Format("All ({0})", dicLanguages.Values.Sum)})
+        Dim iSelected As Integer = 0
+        For Each kLanguage In dicLanguages
+            Dim iItem As Integer = cbListImageLanguage.Items.Add(New ListImageLanguageItem With {.Language = kLanguage.Key, .Text = String.Format("{0} ({1})", kLanguage.Key, kLanguage.Value)})
+            If String.Equals(kLanguage.Key, strListImageLanguageFilter, StringComparison.OrdinalIgnoreCase) Then iSelected = iItem
+        Next
+        If iSelected = 0 Then strListImageLanguageFilter = String.Empty
+        cbListImageLanguage.SelectedIndex = iSelected
+        cbListImageLanguage.EndUpdate()
+        bListImageLanguageFilling = False
+
+        ApplyLanguageFilter()
+    End Sub
+
+    Private Sub ApplyLanguageFilter()
+        For iIndex As Integer = 0 To iListImage_Count - 1
+            If IsListImageValid(iIndex) Then pnlListImage_Panel(iIndex).Visible = IsListImageShown(iIndex)
+        Next
+        ReorderListImages()
+    End Sub
+
+    Private Class ListImageLanguageItem
+        Public Property Language As String = String.Empty
+        Public Property Text As String = String.Empty
+        Public Overrides Function ToString() As String
+            Return Text
+        End Function
+    End Class
 
     Private Sub dlgImgSelect_Resize(sender As Object, e As EventArgs) Handles MyBase.Resize
         pnlLoading.Location = New Point(CInt((pnlImgSelectMain.Left + (pnlImgSelectMain.Width / 2)) - pnlLoading.Width / 2), CInt((pnlImgSelectMain.Top + (pnlImgSelectMain.Height / 2)) - pnlLoading.Height / 2))
@@ -636,6 +738,7 @@ Public Class dlgImgSelect
     End Sub
 
     Private Sub ClearListImages()
+        iListImage_Count = 0
         iListImage_NextLeft = iListImage_DistanceLeft
         iListImage_NextTop = iListImage_DistanceTop
 
@@ -1993,6 +2096,9 @@ Public Class dlgImgSelect
                     iCount += 1
                 Next
         End Select
+
+        iListImage_Count = iCount
+        UpdateLanguageFilter()
     End Sub
 
     Public Sub GetPreferredImages()
@@ -2185,7 +2291,7 @@ Public Class dlgImgSelect
             pnlImgSelectMain.SuspendLayout()
             pnlImgSelectMain.AutoScrollPosition = New Point With {.X = 0, .Y = 0}
             For iIndex As Integer = 0 To pnlListImage_Panel.Count - 1
-                If pnlListImage_Panel(iIndex) IsNot Nothing Then
+                If IsListImageShown(iIndex) Then
                     pnlListImage_Panel(iIndex).Left = iListImage_NextLeft
                     pnlListImage_Panel(iIndex).Top = iListImage_NextTop
 
