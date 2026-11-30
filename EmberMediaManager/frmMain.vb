@@ -3809,8 +3809,34 @@ Public Class frmMain
         Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.MainNFO, True)
         Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.withEpisodes, True)
 
-        If Not ModulesManager.Instance.ScrapeData_TVShow(tmpShow, ScrapeModifiers, Enums.ScrapeType.SingleScrape, Master.DefaultOptions_TV, True) Then
-            If tmpShow.Episodes.Count > 0 Then
+        'Getting the episode list scrapes the whole show with all episodes, which can take a while. It used to run on the
+        'UI thread, so Ember looked frozen ("Change Episode makes EMM unresponsive"). Run it on its own STA thread
+        '(scrapers may show dialogs) and keep the UI alive meanwhile.
+        Dim bCancelled As Boolean
+        Dim tScrapeError As Exception = Nothing
+        Dim tScrapeThread As New Threading.Thread(Sub()
+                                                      Try
+                                                          bCancelled = ModulesManager.Instance.ScrapeData_TVShow(tmpShow, ScrapeModifiers, Enums.ScrapeType.SingleScrape, Master.DefaultOptions_TV, True)
+                                                      Catch ex As Exception
+                                                          tScrapeError = ex
+                                                      End Try
+                                                  End Sub)
+        tScrapeThread.SetApartmentState(Threading.ApartmentState.STA)
+        tScrapeThread.IsBackground = True
+        Cursor = Cursors.WaitCursor
+        tScrapeThread.Start()
+        While tScrapeThread.IsAlive
+            Application.DoEvents()
+            tScrapeThread.Join(50)
+        End While
+        Cursor = Cursors.Default
+        If tScrapeError IsNot Nothing Then
+            logger.Error(tScrapeError, "[cmnuEpisodeChange_Click] scraping the episode list failed")
+            bCancelled = True
+        End If
+
+        If Not bCancelled Then
+            If tmpShow.Episodes IsNot Nothing AndAlso tmpShow.Episodes.Count > 0 Then
                 Dim dlgChangeEp As New dlgTVChangeEp(tmpShow)
                 If dlgChangeEp.ShowDialog = DialogResult.OK Then
                     If dlgChangeEp.Result.Count > 0 Then
@@ -17026,6 +17052,9 @@ Public Class frmMain
             End If
 
         End With
+        'MainTab_SetTabs above rebuilds the tabs and selects the first one, so read the current tab again. Using the tab
+        'from before (none at startup) hid the "Scrape Movies" button right after starting Ember.
+        currMainTabTag = MainTab_GetCurrentTag()
         mnuScrapeMovies.Enabled = (dgvMovies.RowCount > 0 AndAlso currMainTabTag.ContentType = Enums.ContentType.Movie)
         mnuScrapeMovies.Visible = currMainTabTag.ContentType = Enums.ContentType.Movie
         mnuScrapeMovieSets.Enabled = (dgvMovieSets.RowCount > 0 AndAlso currMainTabTag.ContentType = Enums.ContentType.MovieSet)
