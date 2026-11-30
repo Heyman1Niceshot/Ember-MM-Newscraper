@@ -9682,6 +9682,8 @@ Public Class frmMain
                                        }, i, 1)
             tblTopPanelRating.Controls.Add(New Label With {
                                        .Dock = DockStyle.Fill,
+                                       .Margin = New Padding With {.All = 0},
+                                       .Size = New Size With {.Height = 20, .Width = 80},
                                        .Font = TopPanelColors.Rating.Font,
                                        .ForeColor = TopPanelColors.Rating.ForeColor,
                                        .Text = FormatRatingValue(rating),
@@ -9702,6 +9704,8 @@ Public Class frmMain
                                        }, i, 1)
             tblTopPanelRating.Controls.Add(New Label With {
                                        .Dock = DockStyle.Fill,
+                                       .Margin = New Padding With {.All = 0},
+                                       .Size = New Size With {.Height = 20, .Width = 80},
                                        .Font = TopPanelColors.Rating.Font,
                                        .ForeColor = TopPanelColors.Rating.ForeColor,
                                        .Text = userRating.ToString,
@@ -9722,6 +9726,8 @@ Public Class frmMain
                                        }, i, 1)
             tblTopPanelRating.Controls.Add(New Label With {
                                        .Dock = DockStyle.Fill,
+                                       .Margin = New Padding With {.All = 0},
+                                       .Size = New Size With {.Height = 20, .Width = 80},
                                        .Font = TopPanelColors.Rating.Font,
                                        .ForeColor = TopPanelColors.Rating.ForeColor,
                                        .Text = top250.ToString,
