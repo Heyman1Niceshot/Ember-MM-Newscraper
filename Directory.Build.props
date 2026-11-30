@@ -1,0 +1,23 @@
+<Project>
+  <!--
+    Settings shared by every project. They keep the SDK-style projects building
+    the same way the old project files did: same output folders, files listed
+    explicitly, our own AssemblyInfo, and each module's DLLs copied next to it.
+  -->
+  <PropertyGroup>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <DisableImplicitNamespaceImports>true</DisableImplicitNamespaceImports>
+    <EmbeddedResourceUseDependentUponConvention>false</EmbeddedResourceUseDependentUponConvention>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Images in .resx files: needed when building with the dotnet SDK (System.Resources.Extensions ships with each project) -->
+    <GenerateResourceUsePreserializedResources>true</GenerateResourceUsePreserializedResources>
+    <!-- Modules are loaded from their own folder, so their NuGet DLLs must be copied there -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Old project files wrote no .pdb in Release unless they asked for one -->
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+  </PropertyGroup>
+</Project>

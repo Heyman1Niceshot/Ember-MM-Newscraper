@@ -32,5 +32,14 @@ We made a major effort in reviewing the core of Ember Media Manager, the scrapin
 - Trailers should behave as images
 
 
+## Building
+The projects are SDK-style and target .NET Framework 4.8. Install the free [.NET SDK](https://dotnet.microsoft.com/download) (8 or newer, Visual Studio is optional) and run from the repository folder:
+
+```
+dotnet build "Ember Media Manager.sln" -c Release -p:Platform=x64
+```
+
+The ready-to-run program ends up in `EmberMM - Release - x64\` (use `-p:Platform=x86` for a 32-bit build). NuGet packages and the .NET Framework reference assemblies are downloaded automatically. Settings shared by all projects are in `Directory.Build.props`.
+
 ## Contact
 Please use the forum as main contact point.
