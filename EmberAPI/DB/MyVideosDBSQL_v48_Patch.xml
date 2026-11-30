@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<CommandFile xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <transaction name="MyVideosDBSQL_v48_to_v49">
+    <command type="DB">
+      <description>add "OriginalLanguage" (Kodi v22 originallanguage) to table movie</description>
+      <execute>
+        ALTER TABLE movie
+        ADD COLUMN OriginalLanguage text;
+      </execute>
+    </command>
+    <command type="DB">
+      <description>add "OriginalLanguage" (Kodi v22 originallanguage) to table tvshow</description>
+      <execute>
+        ALTER TABLE tvshow
+        ADD COLUMN OriginalLanguage text;
+      </execute>
+    </command>
+  </transaction>
+  <noTransaction type="">
+  </noTransaction>
+</CommandFile>
