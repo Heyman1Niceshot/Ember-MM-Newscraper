@@ -82,6 +82,11 @@ Public Class frmSettingsHolder_Movie
         gbScraperFieldsOpts.Text = Master.eLang.GetString(791, "Scraper Fields - Scraper specific")
         lblInfoBottom.Text = String.Format(Master.eLang.GetString(790, "These settings are specific to this module.{0}Please refer to the global settings for more options."), Environment.NewLine)
         lblScraperOrder.Text = Master.eLang.GetString(168, "Scrape Order")
+
+        'Trakt account: own Client ID (with instructions) and sign-in, shared by all Trakt modules
+        Dim btnTraktAccount As New Button With {.Text = "Trakt account...", .AutoSize = True, .Anchor = AnchorStyles.Left}
+        AddHandler btnTraktAccount.Click, Sub() TraktAuth.ShowAccountDialog()
+        tblSettingsTop.Controls.Add(btnTraktAccount, 1, 0)
     End Sub
 
 #End Region 'Methods

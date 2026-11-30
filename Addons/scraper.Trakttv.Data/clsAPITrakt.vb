@@ -70,84 +70,28 @@ Public Class clsAPITrakt
 #Region "Methods"
 
     Public Async Function CheckConnection() As Task(Of Boolean)
-        Dim bGetError As Boolean
-        Try
-            Dim authorizationcheck = Await Task.Run(Function() _client.Authentication.CheckIfAuthorizationIsExpiredOrWasRevokedAsync(True))
-            If authorizationcheck.First AndAlso authorizationcheck.Second IsNot Nothing Then
-                _client.Authorization = authorizationcheck.Second
-                RaiseEvent NewTokenCreated()
-            ElseIf authorizationcheck.First OrElse _client.Authorization.IsExpired OrElse Not _client.Authorization.IsValid Then
-                Await CreateAPI(New Addon.AddonSettings, _client.ClientId, _client.ClientSecret)
-            End If
-        Catch ex As Exception
-            bGetError = True
-        End Try
-        If bGetError Then
-            Await CreateAPI(New Addon.AddonSettings, _client.ClientId, _client.ClientSecret)
-        End If
-        Return Not _client.Authorization.IsExpired AndAlso _client.Authorization.IsValid
+        Return Await Task.Run(Function() ApplyTokens(TraktAuth.GetTokens(True)))
     End Function
 
+    ''' <summary>
+    ''' Sets up the Trakt client with the user's own Client ID and the shared sign-in (see EmberAPI.TraktAuth).
+    ''' The built-in Client ID/Secret and the per-module tokens passed in are no longer used: since late 2025 Trakt
+    ''' only lets users sign in to apps they own.
+    ''' </summary>
     Public Async Function CreateAPI(ByVal tAddonSettings As Addon.AddonSettings, ByVal clientId As String, ByVal clientSecret As String) As Task
-        'Default lifetime of an AccessToken is 90 days. So we set the default CreatedAt age to 91 days to get shure that the default value is to old and a new AccessToken has to be created.
-        Dim dCreatedAt As Date = Date.Today.AddDays(-91)
-        Dim iCreatedAt As Long = 0
-        Dim iExpiresIn As Integer = 0
-
-        Integer.TryParse(tAddonSettings.APIExpiresInSeconds, iExpiresIn)
-        If Long.TryParse(tAddonSettings.APICreated, iCreatedAt) Then
-            dCreatedAt = Functions.ConvertFromUnixTimestamp(iCreatedAt)
-        End If
-
-        _client = New TraktClient(clientId, clientSecret)
-        _client.Authorization = Authentication.TraktAuthorization.CreateWith(dCreatedAt, iExpiresIn, tAddonSettings.APIAccessToken, tAddonSettings.APIRefreshToken)
-
-        If Not _client.IsValidForUseWithAuthorization Then
-            If _client.Authorization.IsRefreshPossible Then
-                Await RefreshAuthorization()
-            End If
-        End If
-
-        If Not _client.IsValidForUseWithAuthorization Then
-            Try
-                Dim strActivationURL = _client.OAuth.CreateAuthorizationUrl()
-                Using dAuthorize As New frmAuthorize
-                    If dAuthorize.ShowDialog(strActivationURL) = DialogResult.OK Then
-                        Await _client.OAuth.GetAuthorizationAsync(dAuthorize.Result)
-                        If _client.IsValidForUseWithAuthorization Then
-                            RaiseEvent NewTokenCreated()
-                        End If
-                    End If
-                End Using
-            Catch ex As Exception
-                logger.Error(ex, New StackFrame().GetMethod().Name)
-            End Try
-        End If
+        Await Task.Run(Function() ApplyTokens(TraktAuth.GetTokens(True)))
     End Function
 
     Public Async Function RefreshAuthorization() As Task(Of Boolean)
-        If _client.Authorization.IsRefreshPossible Then
-            Dim bGetError As Boolean
-            Try
-                Dim authorization = Task.Run(Function() _client.OAuth.RefreshAuthorizationAsync)
-                If authorization.Result.IsValid Then
-                    _client.Authorization = authorization.Result
-                    RaiseEvent NewTokenCreated()
-                    Return True
-                End If
-            Catch ex As Exception
-                logger.Error(ex, New StackFrame().GetMethod().Name)
-                bGetError = True
-                _client.Authorization = New Authentication.TraktAuthorization
-            End Try
-            If bGetError Then
-                Await CreateAPI(New Addon.AddonSettings, _client.ClientId, _client.ClientSecret)
-            End If
-        Else
-            _client.Authorization = New Authentication.TraktAuthorization
-            Await CreateAPI(New Addon.AddonSettings, String.Empty, String.Empty)
-        End If
-        Return False
+        Return Await Task.Run(Function() ApplyTokens(If(TraktAuth.ForceRefresh(), TraktAuth.GetTokens(False))))
+    End Function
+
+    Private Function ApplyTokens(ByVal tTokens As TraktAuth.Tokens) As Boolean
+        'No Client Secret is needed with the device sign-in, TraktApiSharp only wants a non-empty value
+        _client = New TraktClient(TraktAuth.ClientId, "unused")
+        If tTokens Is Nothing Then Return False
+        _client.Authorization = Authentication.TraktAuthorization.CreateWith(tTokens.CreatedAt, tTokens.ExpiresInSeconds, tTokens.AccessToken, tTokens.RefreshToken)
+        Return True
     End Function
 
     Public Async Function GetID_Trakt(ByVal tDBElement As Database.DBElement, Optional bForceTVShowID As Boolean = False) As Task(Of UInteger)
