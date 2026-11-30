@@ -2469,12 +2469,15 @@ Namespace FileUtils
 #Region "Nested Types"
 
         ''' <summary>
-        ''' Replaces all invalid chars in a directory name with "_"
+        ''' Replaces all chars that are invalid in a folder name with "_", the same way Kodi names the
+        ''' movie set information folder (e.g. "Mission: Impossible Collection" -> "Mission_ Impossible Collection")
         ''' </summary>
         ''' <param name="directoryName"></param>
         ''' <returns></returns>
         Private Shared Function CleanDirectoryForKodi(ByVal directoryName As String) As String
-            Dim invalidPathChars() As Char = Path.GetInvalidPathChars()
+            'GetInvalidPathChars doesn't contain ":", "?", "*", "/" or "\" because they are allowed in a full path,
+            'but not in a single folder name
+            Dim invalidPathChars() As Char = Path.GetInvalidFileNameChars()
             For Each someChar In invalidPathChars
                 directoryName = directoryName.Replace(someChar, "_")
             Next
