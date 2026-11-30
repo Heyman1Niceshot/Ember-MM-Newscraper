@@ -1,0 +1,8 @@
+<Project>
+  <!-- Applied after each project file, so it adds to the NoWarn lists the projects set themselves -->
+  <PropertyGroup>
+    <!-- CA1416: Ember is Windows-only, so "only supported on Windows" warnings are noise.
+         WFO1000: a WinForms designer hint for public form properties; it does not affect how Ember runs. -->
+    <NoWarn>$(NoWarn);CA1416;WFO1000</NoWarn>
+  </PropertyGroup>
+</Project>

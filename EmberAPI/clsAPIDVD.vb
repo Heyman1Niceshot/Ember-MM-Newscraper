@@ -33,7 +33,7 @@ Public Class DVD
     Dim mAudioModes As New Hashtable
     Dim mVideoCodingMode As New Hashtable
     Dim mVideoResolution()() As String = {New String() {"720x480", "704x480", "352x480", "352x240"}, New String() {"720x576", "704x576", "352x576", "352x288"}}
-    Private oEnc As System.Text.Encoding = System.Text.ASCIIEncoding.GetEncoding(1252)
+    Private oEnc As System.Text.Encoding = System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1252)
     Private ParsedIFOFile As struct_IFO_VST_Parse
 
 #End Region 'Fields
@@ -366,7 +366,7 @@ Public Class DVD
                 objFS As FileStream = File.Open(strFileName, FileMode.Open, FileAccess.Read),
                 objBR As New BinaryReader(objFS)
 
-                strTmpIFOFileIn = System.Text.Encoding.Default.GetString(objBR.ReadBytes(Convert.ToInt32(objFS.Length)))
+                strTmpIFOFileIn = oEnc.GetString(objBR.ReadBytes(Convert.ToInt32(objFS.Length))) 'same code page as the GetBytes calls below (Encoding.Default is UTF-8 on .NET)
                 intFileLength = strTmpIFOFileIn.Length
                 objBR.Close()
                 objFS.Close()

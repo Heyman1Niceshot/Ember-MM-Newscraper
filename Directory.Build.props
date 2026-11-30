@@ -5,6 +5,13 @@
     explicitly, our own AssemblyInfo, and each module's DLLs copied next to it.
   -->
   <PropertyGroup>
+    <!-- lets the Windows-only projects build on Linux/macOS too (CI, cloud builds) -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- Windows x64/x86 builds: Windows program launcher and native DLLs next to the program, on any build machine.
+         Still uses the installed .NET 10 Desktop Runtime (not self-contained). -->
+    <RuntimeIdentifier Condition="'$(Platform)' == 'x64'">win-x64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(Platform)' == 'x86'">win-x86</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
@@ -12,8 +19,6 @@
     <DisableImplicitNamespaceImports>true</DisableImplicitNamespaceImports>
     <EmbeddedResourceUseDependentUponConvention>false</EmbeddedResourceUseDependentUponConvention>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <!-- Images in .resx files: needed when building with the dotnet SDK (System.Resources.Extensions ships with each project) -->
-    <GenerateResourceUsePreserializedResources>true</GenerateResourceUsePreserializedResources>
     <!-- Modules are loaded from their own folder, so their NuGet DLLs must be copied there -->
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>

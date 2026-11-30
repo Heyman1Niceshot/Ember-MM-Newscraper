@@ -209,7 +209,7 @@ Public Class frmSettingsHolder
 
     Private Sub lnkCustomMediaListURL_LinkClicked(sender As Object, e As LinkLabelLinkClickedEventArgs) Handles lnkCustomMediaListURL.LinkClicked
         lnkCustomMediaListURL.LinkVisited = True
-        Process.Start("http://embermediamanager.org/databasemodel/index.html")
+        Process.Start(New ProcessStartInfo("http://embermediamanager.org/databasemodel/index.html") With {.UseShellExecute = True})
     End Sub
 
     Private Sub txtCustomMediaListName_TextChanged(sender As Object, e As EventArgs) Handles txtCustomMediaListName.TextChanged

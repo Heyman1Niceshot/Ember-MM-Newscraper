@@ -739,7 +739,7 @@ Public Class dlgTrakttvManager
         Try
             If e.RowIndex > -1 Then
                 If dgvtraktWatchlist(e.ColumnIndex, e.RowIndex).Value.ToString().StartsWith("http") Then
-                    System.Diagnostics.Process.Start(dgvtraktWatchlist.CurrentCell.Value.ToString())
+                    Process.Start(New ProcessStartInfo(dgvtraktWatchlist.CurrentCell.Value.ToString()) With {.UseShellExecute = True})
                 End If
             End If
         Catch ex As Exception
@@ -2224,7 +2224,7 @@ Public Class dlgTrakttvManager
     ''' 2015/02/14 Cocotus - First implementation
     Private Sub lbltraktListsLink_LinkClicked(sender As Object, e As LinkLabelLinkClickedEventArgs) Handles lbltraktListsLink.LinkClicked
         lbltraktListsLink.LinkVisited = True
-        Process.Start("http://trakt.tv/users/" & _TraktAPI.Username & "/lists")
+        Process.Start(New ProcessStartInfo("http://trakt.tv/users/" & _TraktAPI.Username & "/lists") With {.UseShellExecute = True})
     End Sub
 
 #End Region
@@ -2815,9 +2815,9 @@ Public Class dlgTrakttvManager
     ''' 2014/10/31 Cocotus - First implementation
     Private Sub dgvtraktList_CellContentClick(sender As Object, e As DataGridViewCellEventArgs) Handles dgvtraktList.CellContentClick
         If e.RowIndex > -1 AndAlso e.ColumnIndex = 4 AndAlso dgvtraktList.CurrentCell.RowIndex > -1 Then
-            System.Diagnostics.Process.Start("http://www.imdb.com/title/" & dgvtraktList.CurrentCell.Value.ToString())
+            Process.Start(New ProcessStartInfo("http://www.imdb.com/title/" & dgvtraktList.CurrentCell.Value.ToString()) With {.UseShellExecute = True})
         ElseIf e.RowIndex > -1 AndAlso e.ColumnIndex = 5 AndAlso dgvtraktList.CurrentCell.RowIndex > -1 Then
-            System.Diagnostics.Process.Start(dgvtraktList.CurrentCell.Value.ToString())
+            Process.Start(New ProcessStartInfo(dgvtraktList.CurrentCell.Value.ToString()) With {.UseShellExecute = True})
         End If
     End Sub
 
@@ -3099,7 +3099,7 @@ Public Class dlgTrakttvManager
     Private Sub dgvtraktComments_CellContentClick(sender As Object, e As DataGridViewCellEventArgs) Handles dgvtraktComments.CellContentClick
         If e.RowIndex > -1 AndAlso e.ColumnIndex = 4 AndAlso dgvtraktComments.CurrentCell.RowIndex > -1 Then
             'URL to comment on trakt.tv
-            System.Diagnostics.Process.Start("http://trakt.tv/comments/" & dgvtraktComments.CurrentCell.Value.ToString())
+            Process.Start(New ProcessStartInfo("http://trakt.tv/comments/" & dgvtraktComments.CurrentCell.Value.ToString()) With {.UseShellExecute = True})
         End If
     End Sub
 

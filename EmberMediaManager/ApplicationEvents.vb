@@ -38,7 +38,19 @@ Namespace My
         ''' <summary>
         ''' Process/load information before beginning the main application.
         ''' </summary>
+        ''' <summary>
+        ''' Keep the look of the .NET Framework version: its default font and no automatic DPI scaling.
+        ''' .NET switched the default font to Segoe UI 9pt, which would shift Ember's hand-placed layouts.
+        ''' </summary>
+        Private Sub MyApplication_ApplyApplicationDefaults(ByVal sender As Object, ByVal e As Microsoft.VisualBasic.ApplicationServices.ApplyApplicationDefaultsEventArgs) Handles Me.ApplyApplicationDefaults
+            e.Font = New System.Drawing.Font("Microsoft Sans Serif", 8.25!)
+            e.HighDpiMode = System.Windows.Forms.HighDpiMode.DpiUnaware
+        End Sub
+
         Private Sub MyApplication_Startup(ByVal sender As Object, ByVal e As Microsoft.VisualBasic.ApplicationServices.StartupEventArgs) Handles Me.Startup
+            'Windows code pages such as 1252 (DVD IFO reading, some web pages) are not built into .NET
+            Text.Encoding.RegisterProvider(Text.CodePagesEncodingProvider.Instance)
+
             logger.Info("====Ember Media Manager starting up====")
             logger.Info(String.Format("===={0}", Master.Version))
 

@@ -117,7 +117,7 @@ Public Class frmSettingsHolder
 
     Private Sub lblTeraCopyLink_LinkClicked(sender As Object, e As LinkLabelLinkClickedEventArgs) Handles lblTeraCopyLink.LinkClicked
         If Master.isWindows Then
-            Process.Start("https://codesector.com/teracopy")
+            Process.Start(New ProcessStartInfo("https://codesector.com/teracopy") With {.UseShellExecute = True})
         Else
             Using Explorer As New Process
                 Explorer.StartInfo.FileName = "xdg-open"

@@ -26,7 +26,6 @@ Imports System.Drawing.Imaging
 Imports System.IO
 Imports System.Reflection
 Imports System.Runtime.CompilerServices
-Imports System.Runtime.Serialization
 
 ''' <summary>
 ''' Makes a deep copy of an object graph, field by field.
@@ -61,6 +60,9 @@ Public NotInheritable Class DeepCopy
 #End Region 'Constructors
 
 #Region "Methods"
+
+    'IsSerializable / IsNotSerialized mark what the old BinaryFormatter copied; they are obsolete only as part of that formatter
+#Disable Warning SYSLIB0050
 
     ''' <summary>
     ''' Returns a deep copy of <paramref name="source"/>.
@@ -100,7 +102,7 @@ Public NotInheritable Class DeepCopy
         If tType.IsValueType Then
             'a structure: the fields must be set on this one box. VB copies a boxed structure
             'whenever it is passed around as Object, so the box is held as ValueType here
-            Dim nBox As ValueType = DirectCast(FormatterServices.GetUninitializedObject(tType), ValueType)
+            Dim nBox As ValueType = DirectCast(RuntimeHelpers.GetUninitializedObject(tType), ValueType)
             For Each tField As FieldInfo In GetFields(tType)
                 If tField.IsNotSerialized Then Continue For
                 tField.SetValue(nBox, CopyObject(tField.GetValue(original), copies))
@@ -108,7 +110,7 @@ Public NotInheritable Class DeepCopy
             Return nBox
         End If
 
-        Dim nCopy As Object = FormatterServices.GetUninitializedObject(tType)
+        Dim nCopy As Object = RuntimeHelpers.GetUninitializedObject(tType)
         copies.Add(original, nCopy)
         For Each tField As FieldInfo In GetFields(tType)
             If tField.IsNotSerialized Then Continue For
@@ -231,6 +233,8 @@ Public NotInheritable Class DeepCopy
                                                     Return True
                                                 End Function)
     End Function
+
+#Enable Warning SYSLIB0050
 
 #End Region 'Methods
 

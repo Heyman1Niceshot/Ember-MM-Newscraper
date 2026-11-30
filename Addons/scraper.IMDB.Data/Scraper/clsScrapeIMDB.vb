@@ -81,7 +81,6 @@ Public Class Scraper
     Private strPosterURL As String = String.Empty
     Private strCookieHeaders As String = String.Empty
     Private strUserAgent As String = String.Empty
-    Private onAssemblyResolveEventHandler As ResolveEventHandler
     Private _SpecialSettings As IMDB_Data.SpecialSettings
 
 #End Region 'Fields
@@ -1472,10 +1471,6 @@ Public Class Scraper
             strCookieHeaders = ""
             logger.Trace(String.Format("[IMDB] [RetrieveIMDBcookies] Exception: {0}", ex.Message))
         Finally
-            If onAssemblyResolveEventHandler IsNot Nothing Then
-                RemoveHandler AppDomain.CurrentDomain.AssemblyResolve, onAssemblyResolveEventHandler
-            End If
-
             If browserDriver IsNot Nothing Then browserDriver.Quit()
         End Try
     End Sub
@@ -1531,34 +1526,9 @@ Public Class Scraper
         End If
     End Function
 
-    Private Function CreateAssemblyResolver(unsafeAsm As Assembly) As ResolveEventHandler
-        Return Function(sender As Object, e As ResolveEventArgs) As Assembly
-                   If e.Name.StartsWith("System.Runtime.CompilerServices", StringComparison.OrdinalIgnoreCase) Then
-                       Return unsafeAsm
-                   End If
-
-                   For Each asm As Assembly In AppDomain.CurrentDomain.GetAssemblies()
-                       If asm.FullName = e.Name Then
-                           Return asm
-                       End If
-                   Next
-
-                   Return Nothing
-               End Function
-    End Function
-
     Private Function CreateWebDriver(browserList As List(Of String)) As IWebDriver
         'Disable data collection see https://www.selenium.dev/documentation/selenium_manager/
         Environment.SetEnvironmentVariable("SE_AVOID_STATS", "1")
-
-        'Load the old System.Runtime.CompilerServices.Unsafe assembly version 4.0.4.1
-        'Selenium switched in version v4.24.0 from `Newtonsoft.Json` to `System.Text.Json` package (#14292) which causes following assembley load error:
-        '"Could not load file or assembly 'System.Runtime.CompilerServices.Unsafe, Version=4.0.4.1, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a' or one of its dependencies. The system cannot find the file specified."
-        'See https://github.com/SeleniumHQ/selenium/issues/16539 and https://github.com/SeleniumHQ/selenium/pull/16564
-        'Below workaround avoids that error by loading an older pinned version
-        Dim oldSystemRuntimeCompilerServicesUnsafeAssembly = Assembly.LoadFrom(String.Concat(IO.Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location), "\System.Runtime.CompilerServices.Unsafe.4.0.4.1.dll"))
-        onAssemblyResolveEventHandler = CreateAssemblyResolver(oldSystemRuntimeCompilerServicesUnsafeAssembly)
-        AddHandler AppDomain.CurrentDomain.AssemblyResolve, onAssemblyResolveEventHandler
 
         'No BiDi support in .Net yet to change webdriver options https://github.com/SeleniumHQ/selenium/issues/13993 so we use CDP commands
         For Each browser As String In browserList

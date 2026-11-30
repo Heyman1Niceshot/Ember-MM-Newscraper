@@ -1691,7 +1691,7 @@ Public Class Functions
                         Return False
                     Else
                         If Master.isWindows Then
-                            Process.Start(uriDestination.LocalPath)
+                            Process.Start(New ProcessStartInfo(uriDestination.LocalPath) With {.UseShellExecute = True})
                         Else
                             Using Explorer As New Process
                                 Explorer.StartInfo.FileName = "xdg-open"
@@ -1706,7 +1706,7 @@ Public Class Functions
 
             'If we got this far, everything is OK, so we can go ahead and launch it!
             If Master.isWindows Then
-                Process.Start(uriDestination.AbsoluteUri())
+                Process.Start(New ProcessStartInfo(uriDestination.AbsoluteUri()) With {.UseShellExecute = True})
             Else
                 Using Explorer As New Process
                     Explorer.StartInfo.FileName = "xdg-open"

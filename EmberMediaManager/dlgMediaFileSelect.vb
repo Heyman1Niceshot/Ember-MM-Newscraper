@@ -187,10 +187,10 @@ Public Class dlgMediaFileSelect
 
     Private Sub btnOpenInBrowser_Click(ByVal sender As Object, ByVal e As EventArgs) Handles btnOpenInBrowser.Click
         If Not String.IsNullOrEmpty(txtCustomURL.Text) Then
-            Process.Start(txtCustomURL.Text)
+            Process.Start(New ProcessStartInfo(txtCustomURL.Text) With {.UseShellExecute = True})
         Else
             If Not String.IsNullOrEmpty(dgvMediaFiles.SelectedRows(0).Cells("colMediaFileUrlWebsite").Value.ToString) Then
-                Process.Start(dgvMediaFiles.SelectedRows(0).Cells("colMediaFileUrlWebsite").Value.ToString)
+                Process.Start(New ProcessStartInfo(dgvMediaFiles.SelectedRows(0).Cells("colMediaFileUrlWebsite").Value.ToString) With {.UseShellExecute = True})
             End If
         End If
     End Sub
@@ -405,7 +405,7 @@ Public Class dlgMediaFileSelect
         'skip column header row, video and audio stream column
         If Not e.RowIndex = -1 AndAlso
             Not e.ColumnIndex = dgvMediaFiles.Columns(colMediaFileVariant.Name).Index Then
-            If Not String.IsNullOrEmpty(dgvMediaFiles.SelectedRows(0).Cells(colMediaFileUrlWebsite.Name).Value.ToString) Then Process.Start(dgvMediaFiles.SelectedRows(0).Cells(colMediaFileUrlWebsite.Name).Value.ToString)
+            If Not String.IsNullOrEmpty(dgvMediaFiles.SelectedRows(0).Cells(colMediaFileUrlWebsite.Name).Value.ToString) Then Process.Start(New ProcessStartInfo(dgvMediaFiles.SelectedRows(0).Cells(colMediaFileUrlWebsite.Name).Value.ToString) With {.UseShellExecute = True})
         End If
     End Sub
 

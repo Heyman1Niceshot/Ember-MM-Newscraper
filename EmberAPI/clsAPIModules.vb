@@ -261,7 +261,8 @@ Public Class ModulesManager
                     Dim strFileName As String = Path.GetFileName(inFile)
                     If strFileName.StartsWith("scraper.", StringComparison.OrdinalIgnoreCase) OrElse
                         strFileName.StartsWith("generic.", StringComparison.OrdinalIgnoreCase) Then
-                        Dim nAssembly As Reflection.Assembly = Reflection.Assembly.LoadFile(inFile)
+                        'Modules go into the default load context, so they share EmberAPI and its types with the main program
+                        Dim nAssembly As Reflection.Assembly = Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(inFile)
                         SyncLock AssemblyListLock
                             AssemblyList.Add(New AssemblyListItem With {.Assembly = nAssembly, .AssemblyName = nAssembly.GetName.Name, .AssemblyVersion = nAssembly.GetName().Version, .IsModule = True})
                         End SyncLock
@@ -1982,7 +1983,9 @@ Public Class ModulesManager
 
     Private Shared Function LoadDependency(ByVal tDependency As DependencyListItem) As Reflection.Assembly
         Try
-            Dim nAssembly As Reflection.Assembly = Reflection.Assembly.LoadFile(tDependency.FilePath)
+            'The default load context holds only one assembly per name: reuse one that is already loaded
+            Dim nAssembly As Reflection.Assembly = Runtime.Loader.AssemblyLoadContext.Default.Assemblies.FirstOrDefault(Function(a) String.Equals(a.GetName().Name, tDependency.AssemblyName, StringComparison.OrdinalIgnoreCase))
+            If nAssembly Is Nothing Then nAssembly = Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(tDependency.FilePath)
             AssemblyList.Add(New AssemblyListItem With {.Assembly = nAssembly, .AssemblyName = nAssembly.GetName.Name, .AssemblyVersion = nAssembly.GetName().Version, .IsModule = False})
             DependencyList.Remove(tDependency)
             logger.Trace(String.Format("[ModulesManager] [LoadDependency] Loaded on demand: {0}", tDependency.FilePath))
