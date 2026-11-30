@@ -5180,7 +5180,7 @@ Public Class frmMain
             If DataGridView_ColumnExists(dgView, columnName) Then
                 'an empty cell (Nothing/DBNull) means "no value", not a crash
                 Dim oValue As Object = dgView.Item(columnName, row).Value
-                Return oValue IsNot Nothing AndAlso Not IsDBNull(oValue) AndAlso Not String.IsNullOrEmpty(oValue.ToString)
+                Return oValue IsNot Nothing AndAlso Not Convert.IsDBNull(oValue) AndAlso Not String.IsNullOrEmpty(oValue.ToString)
             End If
         End If
         Return False
