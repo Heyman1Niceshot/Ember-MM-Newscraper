@@ -19,7 +19,8 @@
 ' ################################################################################
 
 Imports NLog
-Imports VideoLibrary
+Imports Newtonsoft.Json.Linq
+Imports System.IO
 Imports System.Runtime.CompilerServices
 Imports System.Text.RegularExpressions
 Imports System.Web
@@ -36,46 +37,30 @@ Namespace YouTube
 
         Shared _Logger As Logger = LogManager.GetCurrentClassLogger()
 
-        Private Shared _Client As New VideoLibrary.YouTube
-
 #End Region 'Fields
 
 #Region "Methods"
 
         Private Shared Function ConvertAudioBitrate(ByVal bitrate As Integer) As Enums.AudioBitrate
-            Select Case bitrate
-                Case 48
-                    Return Enums.AudioBitrate.Q48kbps
-                Case 64
-                    Return Enums.AudioBitrate.Q64kbps
-                Case 128
-                    Return Enums.AudioBitrate.Q128kbps
-                Case 192
-                    Return Enums.AudioBitrate.Q192kbps
-                Case 256
-                    Return Enums.AudioBitrate.Q256kbps
-                Case 384
-                    Return Enums.AudioBitrate.Q384kbps
-                Case 512
-                    Return Enums.AudioBitrate.Q512kbps
-                Case Else
-                    Return Enums.AudioBitrate.UNKNOWN
-            End Select
+            'yt-dlp reports measured bitrates (e.g. 129.5), so map to the nearest known step
+            If bitrate <= 0 Then Return Enums.AudioBitrate.UNKNOWN
+            If bitrate < 56 Then Return Enums.AudioBitrate.Q48kbps
+            If bitrate < 96 Then Return Enums.AudioBitrate.Q64kbps
+            If bitrate < 160 Then Return Enums.AudioBitrate.Q128kbps
+            If bitrate < 224 Then Return Enums.AudioBitrate.Q192kbps
+            If bitrate < 320 Then Return Enums.AudioBitrate.Q256kbps
+            If bitrate < 448 Then Return Enums.AudioBitrate.Q384kbps
+            Return Enums.AudioBitrate.Q512kbps
         End Function
 
-        Private Shared Function ConvertAudioCodec(ByVal codec As VideoLibrary.AudioFormat) As Enums.AudioCodec
-            Select Case codec
-                Case AudioFormat.Aac
-                    Return Enums.AudioCodec.AAC
-                Case AudioFormat.Mp3
-                    Return Enums.AudioCodec.MP3
-                Case AudioFormat.Opus
-                    Return Enums.AudioCodec.Opus
-                Case AudioFormat.Vorbis
-                    Return Enums.AudioCodec.Vorbis
-                Case Else
-                    Return Enums.AudioCodec.UNKNOWN
-            End Select
+        Private Shared Function ConvertAudioCodec(ByVal codec As String) As Enums.AudioCodec
+            If String.IsNullOrEmpty(codec) Then Return Enums.AudioCodec.UNKNOWN
+            Dim strCodec As String = codec.ToLower
+            If strCodec.StartsWith("mp4a") OrElse strCodec = "aac" Then Return Enums.AudioCodec.AAC
+            If strCodec.StartsWith("opus") Then Return Enums.AudioCodec.Opus
+            If strCodec.StartsWith("vorbis") Then Return Enums.AudioCodec.Vorbis
+            If strCodec.StartsWith("mp3") Then Return Enums.AudioCodec.MP3
+            Return Enums.AudioCodec.UNKNOWN
         End Function
 
         Public Shared Function GetVideoDetails(ByVal videoIdOrUrl As String) As MediaContainers.MediaFile
@@ -89,15 +74,49 @@ Namespace YouTube
             End If
 
             Try
-                Dim nResults = _Client.GetAllVideosAsync(String.Concat("https://www.youtube.com/watch?v=", strVideoId)).Result
-                If nResults IsNot Nothing AndAlso nResults.Count > 0 Then
-                    Dim nStreams = SetInformationByITag(nResults)
-                    If nStreams IsNot Nothing Then
+                Dim jInfo As JObject = YtDlp.GetInfo(strVideoId)
+                If jInfo IsNot Nothing Then
+                    Dim lstFormats As New List(Of YtFormat)
+                    Dim jFormats = TryCast(jInfo("formats"), JArray)
+                    If jFormats IsNot Nothing Then
+                        For Each jFormat As JToken In jFormats
+                            Dim strFormatId As String = jFormat.Value(Of String)("format_id")
+                            Dim strProtocol As String = If(jFormat.Value(Of String)("protocol"), String.Empty)
+                            If String.IsNullOrEmpty(strFormatId) OrElse Not strProtocol.StartsWith("http") Then Continue For
+                            'multi-language/DRC variants are named like "251-1" or "140-drc": the itag is the part before "-"
+                            Dim iItag As Integer
+                            If Not Integer.TryParse(strFormatId.Split("-"c)(0), iItag) Then Continue For
+                            'keep the plain itag if it exists, otherwise the first variant
+                            Dim tExisting = lstFormats.FirstOrDefault(Function(f) f.Itag = iItag)
+                            If tExisting IsNot Nothing Then
+                                If Not strFormatId.Contains("-") AndAlso tExisting.FormatId.Contains("-") Then lstFormats.Remove(tExisting) Else Continue For
+                            End If
+                            Dim strVCodec As String = If(jFormat.Value(Of String)("vcodec"), "none")
+                            Dim strACodec As String = If(jFormat.Value(Of String)("acodec"), "none")
+                            Dim dblAbr As Double = 0
+                            Dim jAbr = jFormat("abr")
+                            If jAbr IsNot Nothing AndAlso jAbr.Type <> JTokenType.Null Then dblAbr = jAbr.Value(Of Double)()
+                            lstFormats.Add(New YtFormat With {
+                                           .AudioBitrate = CInt(Math.Round(dblAbr)),
+                                           .AudioCodec = ConvertAudioCodec(strACodec),
+                                           .FileExtension = String.Concat(".", jFormat.Value(Of String)("ext")),
+                                           .FormatId = strFormatId,
+                                           .IsAdaptive = strVCodec = "none" OrElse strACodec = "none",
+                                           .Itag = iItag,
+                                           .Uri = YtDlp.BuildStreamUrl(strVideoId, strFormatId)
+                                           })
+                        Next
+                    End If
+                    Dim nStreams = SetInformationByITag(lstFormats)
+                    If nStreams IsNot Nothing AndAlso nStreams.HasStreams Then
+                        Dim iDuration As Integer = 0
+                        Dim jDuration = jInfo("duration")
+                        If jDuration IsNot Nothing AndAlso jDuration.Type <> JTokenType.Null Then iDuration = CInt(Math.Round(jDuration.Value(Of Double)()))
                         Return New MediaContainers.MediaFile With {
-                            .Duration = StringUtils.SecondsToDuration(nResults(0).Info.LengthSeconds.ToString),
+                            .Duration = StringUtils.SecondsToDuration(iDuration.ToString),
                             .Source = "YouTube",
                             .Streams = nStreams,
-                            .Title = nResults(0).Title,
+                            .Title = If(jInfo.Value(Of String)("title"), String.Empty),
                             .UrlForNfo = String.Concat("http://www.youtube.com/watch?v=", strVideoId),
                             .UrlWebsite = String.Concat("http://www.youtube.com/watch?v=", strVideoId)
                         }
@@ -125,62 +144,66 @@ Namespace YouTube
         ''' <returns></returns>
         ''' <remarks></remarks>
         Public Shared Function SearchOnYouTube(ByVal searchString As String, ByVal audioStreamsOnly As Boolean) As List(Of MediaContainers.MediaFile)
-            Dim tHTTP As New HTTP
             Dim nVideoList As New List(Of MediaContainers.MediaFile)
 
-            '&sp=EgIQAQ%253D%253D sets the filter to "video" only (no playlists, channels etc.)
-            Dim nHtml As String = tHTTP.DownloadData(String.Concat("http://www.youtube.com/results?search_query=", HttpUtility.UrlEncode(searchString), "&sp=EgIQAQ%253D%253D"))
-            If nHtml.ToLower.Contains("page not found") Then Return nVideoList
+            'yt-dlp search first, the YouTube results page as fallback
+            Dim lstVideoIds As List(Of String) = YtDlp.Search(searchString, 15)
+            If lstVideoIds.Count = 0 Then lstVideoIds = SearchVideoIdsOnResultsPage(searchString)
+            If lstVideoIds.Count = 0 Then Return nVideoList
 
-            Dim strSearchResultsArea As String = "{""responseContext"":{.*?};"
-            Dim strVideoIdPattern As String = "{""videoId"":""(.*?)"""
-
-            Try
-                Dim regSearchResultsArea As MatchCollection = Regex.Matches(nHtml, strSearchResultsArea, RegexOptions.Singleline, TimeSpan.FromSeconds(1))
-                If regSearchResultsArea.Count = 1 Then
-                    Dim regSearchResults As MatchCollection = Regex.Matches(regSearchResultsArea.Item(0).Value, strVideoIdPattern, RegexOptions.Singleline, TimeSpan.FromSeconds(1))
-                    Dim lstVideoIds As New List(Of String)
-                    For ctr = 0 To regSearchResults.Count - 1
-                        Dim tId As String
-                        tId = regSearchResults.Item(ctr).Groups(1).Value
-                        'prevent duplicate entries
-                        If (Not lstVideoIds.Contains(tId)) Then lstVideoIds.Add(tId)
-                    Next
-                    Dim nVideoDict As New SortedDictionary(Of Long, MediaContainers.MediaFile)
-                    Dim parallelOptions = New ParallelOptions With {
-                        .MaxDegreeOfParallelism = 10
-                    }
-                    Dim nVideoDictLock As New Object
-                    Parallel.ForEach(lstVideoIds, parallelOptions,
-                                     Sub(tId As String, loopstate As ParallelLoopState, index As Long)
-                                         Dim nVideoDetails = GetVideoDetails(tId)
-
-                                         If nVideoDetails IsNot Nothing Then
-                                             SyncLock nVideoDictLock
-                                                 nVideoDict.Add(index, nVideoDetails)
-                                             End SyncLock
-                                         End If
-                                     End Sub)
-                    nVideoList = nVideoDict.Values.ToList()
-                    For Each tVideo In nVideoList
-                        tVideo.Streams.BuildStreamVariants(audioStreamsOnly)
-                        tVideo.Scraper = "Search"
-                    Next
-                End If
-            Catch ex As TimeoutException
-                _Logger.Error(ex, New StackFrame().GetMethod().Name)
-            End Try
+            Dim nVideoDict As New SortedDictionary(Of Long, MediaContainers.MediaFile)
+            Dim parallelOptions = New ParallelOptions With {
+                .MaxDegreeOfParallelism = 8
+            }
+            Dim nVideoDictLock As New Object
+            Parallel.ForEach(lstVideoIds, parallelOptions,
+                             Sub(tId As String, loopstate As ParallelLoopState, index As Long)
+                                 Dim nVideoDetails = GetVideoDetails(tId)
+                                 If nVideoDetails IsNot Nothing Then
+                                     SyncLock nVideoDictLock
+                                         nVideoDict.Add(index, nVideoDetails)
+                                     End SyncLock
+                                 End If
+                             End Sub)
+            nVideoList = nVideoDict.Values.ToList()
+            For Each tVideo In nVideoList
+                tVideo.Streams.BuildStreamVariants(audioStreamsOnly)
+                tVideo.Scraper = "Search"
+            Next
 
             Return nVideoList
         End Function
 
-        Private Shared Function SetInformationByITag(ByVal streamList As IEnumerable(Of YouTubeVideo)) As MediaContainers.MediaFile.StreamCollection
+        Private Shared Function SearchVideoIdsOnResultsPage(ByVal searchString As String) As List(Of String)
+            Dim lstVideoIds As New List(Of String)
+            Try
+                Dim tHTTP As New HTTP
+                '&sp=EgIQAQ%253D%253D sets the filter to "video" only (no playlists, channels etc.)
+                Dim nHtml As String = tHTTP.DownloadData(String.Concat("https://www.youtube.com/results?search_query=", HttpUtility.UrlEncode(searchString), "&sp=EgIQAQ%253D%253D"))
+                If String.IsNullOrEmpty(nHtml) OrElse nHtml.ToLower.Contains("page not found") Then Return lstVideoIds
+
+                Dim regSearchResultsArea As MatchCollection = Regex.Matches(nHtml, "{""responseContext"":{.*?};", RegexOptions.Singleline, TimeSpan.FromSeconds(1))
+                If regSearchResultsArea.Count = 1 Then
+                    Dim regSearchResults As MatchCollection = Regex.Matches(regSearchResultsArea.Item(0).Value, "{""videoId"":""(.*?)""", RegexOptions.Singleline, TimeSpan.FromSeconds(1))
+                    For ctr = 0 To regSearchResults.Count - 1
+                        Dim tId As String = regSearchResults.Item(ctr).Groups(1).Value
+                        'prevent duplicate entries
+                        If Not lstVideoIds.Contains(tId) Then lstVideoIds.Add(tId)
+                    Next
+                End If
+            Catch ex As Exception
+                _Logger.Error(ex, New StackFrame().GetMethod().Name)
+            End Try
+            Return lstVideoIds
+        End Function
+
+        Private Shared Function SetInformationByITag(ByVal streamList As IEnumerable(Of YtFormat)) As MediaContainers.MediaFile.StreamCollection
             Dim nStreams As New MediaContainers.MediaFile.StreamCollection
             For Each tStream In streamList
                 Dim audioStream As MediaContainers.MediaFile.AudioStream = Nothing
                 Dim videoStream As MediaContainers.MediaFile.VideoStream = Nothing
 
-                Select Case tStream.FormatCode
+                Select Case tStream.Itag
                     Case 5 'FLV
                         videoStream = New MediaContainers.MediaFile.VideoStream With {
                             .Codec = Enums.VideoCodec.H263,
@@ -547,33 +570,23 @@ Namespace YouTube
                             .Resolution = Enums.VideoResolution.HD2160p
                         }
                     Case Else
-                        _Logger.Warn(String.Format("Unknown YouTube ITAG: {0}, URL: {1}", tStream.FormatCode, tStream.Uri))
+                        _Logger.Warn(String.Format("Unknown YouTube ITAG: {0}, URL: {1}", tStream.Itag, tStream.Uri))
                 End Select
 
                 If videoStream IsNot Nothing Then
                     videoStream.FileExtension = tStream.FileExtension
-                    If tStream.IsEncrypted Then
-                        videoStream.YouTubeContainer = tStream
-                        nStreams.VideoStreams.Add(videoStream)
-                    Else
-                        videoStream.StreamUrl = tStream.Uri
-                        nStreams.VideoStreams.Add(videoStream)
-                    End If
+                    videoStream.StreamUrl = tStream.Uri
+                    nStreams.VideoStreams.Add(videoStream)
                     If tStream.IsAdaptive Then
                         videoStream.IsAdaptive = True
                     Else
                         videoStream.AudioBitrate = ConvertAudioBitrate(tStream.AudioBitrate)
-                        videoStream.AudioCodec = ConvertAudioCodec(tStream.AudioFormat)
+                        videoStream.AudioCodec = tStream.AudioCodec
                     End If
                 ElseIf audioStream IsNot Nothing Then
                     audioStream.FileExtension = tStream.FileExtension
-                    If tStream.IsEncrypted Then
-                        audioStream.YouTubeContainer = tStream
-                        nStreams.AudioStreams.Add(audioStream)
-                    Else
-                        audioStream.StreamUrl = tStream.Uri
-                        nStreams.AudioStreams.Add(audioStream)
-                    End If
+                    audioStream.StreamUrl = tStream.Uri
+                    nStreams.AudioStreams.Add(audioStream)
                 End If
             Next
             nStreams.AudioStreams.Sort()
@@ -677,6 +690,231 @@ Namespace YouTube
         '        End Class
 
         '#End Region 'Nested Types
+
+    End Class
+
+    ''' <summary>
+    ''' One format entry as reported by yt-dlp (format_id is the YouTube itag)
+    ''' </summary>
+    Public Class YtFormat
+        Public Property AudioBitrate As Integer = 0
+        Public Property AudioCodec As Enums.AudioCodec = Enums.AudioCodec.UNKNOWN
+        Public Property FileExtension As String = String.Empty
+        Public Property FormatId As String = String.Empty
+        Public Property IsAdaptive As Boolean = False
+        Public Property Itag As Integer = 0
+        Public Property Uri As String = String.Empty
+    End Class
+    ''' <summary>
+    ''' Wrapper around yt-dlp (https://github.com/yt-dlp/yt-dlp), which is shipped in Ember's Bin folder
+    ''' and used to read YouTube video formats and to download trailers and themes.
+    ''' </summary>
+    Public Class YtDlp
+
+#Region "Fields"
+
+        Shared _Logger As Logger = LogManager.GetCurrentClassLogger()
+
+        Public Const FormatParameter As String = "ytdlp_format="
+        Public Const DownloadPageURL As String = "https://github.com/yt-dlp/yt-dlp/releases/latest"
+
+        Private Shared ReadOnly _Lock As New Object
+        Private Shared _UpdateChecked As Boolean = False
+        Private Shared _MissingWarned As Boolean = False
+
+#End Region 'Fields
+
+#Region "Properties"
+
+        Public Shared ReadOnly Property ExePath As String
+            Get
+                If Master.isWindows Then
+                    Return Path.Combine(Functions.AppPath, "Bin", "yt-dlp.exe")
+                Else
+                    Return "yt-dlp"
+                End If
+            End Get
+        End Property
+
+        Public Shared ReadOnly Property IsAvailable As Boolean
+            Get
+                Return Not Master.isWindows OrElse File.Exists(ExePath)
+            End Get
+        End Property
+
+        Public Shared ReadOnly Property MissingHelpText As String
+            Get
+                Return String.Concat(
+                    "Trailer and theme downloads from YouTube need yt-dlp, which is missing from Ember's Bin folder.", Environment.NewLine, Environment.NewLine,
+                    "1. Open ", DownloadPageURL, Environment.NewLine,
+                    "2. Under ""Assets"", download yt-dlp.exe", Environment.NewLine,
+                    "3. Put it in this folder: ", Path.Combine(Functions.AppPath, "Bin"), Environment.NewLine,
+                    "4. Try the download again (no restart needed).")
+            End Get
+        End Property
+
+#End Region 'Properties
+
+#Region "Methods"
+
+        Public Shared Function BuildStreamUrl(ByVal videoId As String, ByVal formatId As String) As String
+            Return String.Concat("https://www.youtube.com/watch?v=", videoId, "&", FormatParameter, formatId)
+        End Function
+
+        Public Shared Function IsStreamUrl(ByVal url As String) As Boolean
+            Return Not String.IsNullOrEmpty(url) AndAlso url.Contains(String.Concat("&", FormatParameter))
+        End Function
+        ''' <summary>
+        ''' Splits a URL created by BuildStreamUrl into the YouTube watch URL and the yt-dlp format id
+        ''' </summary>
+        Public Shared Function SplitStreamUrl(ByVal url As String, ByRef watchUrl As String, ByRef formatId As String) As Boolean
+            If Not IsStreamUrl(url) Then Return False
+            Dim iPos As Integer = url.IndexOf(String.Concat("&", FormatParameter))
+            watchUrl = url.Substring(0, iPos)
+            formatId = url.Substring(iPos + FormatParameter.Length + 1)
+            Return True
+        End Function
+        ''' <summary>
+        ''' Returns True if yt-dlp can be used. Shows the "how to get yt-dlp" message once per session if it is missing,
+        ''' and lets yt-dlp update itself once per session (YouTube changes often and old versions stop working).
+        ''' </summary>
+        Public Shared Function EnsureReady() As Boolean
+            SyncLock _Lock
+                If Not IsAvailable Then
+                    _Logger.Warn(String.Concat("[yt-dlp] not found: ", ExePath))
+                    If Not _MissingWarned Then
+                        _MissingWarned = True
+                        Try
+                            System.Windows.Forms.MessageBox.Show(MissingHelpText, "Ember Media Manager - yt-dlp needed", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information)
+                        Catch ex As Exception
+                            _Logger.Error(ex, New StackFrame().GetMethod().Name)
+                        End Try
+                    End If
+                    Return False
+                End If
+                If Not _UpdateChecked Then
+                    _UpdateChecked = True
+                    Dim strOut As String = String.Empty
+                    Dim strErr As String = String.Empty
+                    Dim iExit As Integer = Run("-U", 120000, strOut, strErr)
+                    _Logger.Info(String.Format("[yt-dlp] update check (exit {0}): {1} {2}", iExit, strOut.Trim, strErr.Trim))
+                End If
+                Return True
+            End SyncLock
+        End Function
+        ''' <summary>
+        ''' Reads all information of a YouTube video (title, duration, formats)
+        ''' </summary>
+        Public Shared Function GetInfo(ByVal videoId As String) As JObject
+            If String.IsNullOrEmpty(videoId) OrElse Not EnsureReady() Then Return Nothing
+            Dim strOut As String = String.Empty
+            Dim strErr As String = String.Empty
+            Dim iExit As Integer = Run(String.Format("-J --no-playlist --no-warnings --skip-download ""https://www.youtube.com/watch?v={0}""", videoId), 90000, strOut, strErr)
+            If iExit = 0 AndAlso Not String.IsNullOrEmpty(strOut) Then
+                Try
+                    Return JObject.Parse(strOut)
+                Catch ex As Exception
+                    _Logger.Error(ex, String.Concat("[yt-dlp] could not parse info for ", videoId))
+                End Try
+            Else
+                _Logger.Warn(String.Format("[yt-dlp] no info for {0} (exit {1}): {2}", videoId, iExit, strErr.Trim))
+            End If
+            Return Nothing
+        End Function
+        ''' <summary>
+        ''' Downloads a video/audio with the given yt-dlp format selection (e.g. "137+140", "18", "bestaudio")
+        ''' into an empty folder and returns the path of the downloaded file
+        ''' </summary>
+        Public Shared Function Download(ByVal url As String, ByVal formatSelection As String, ByVal outputFolder As String) As String
+            If String.IsNullOrEmpty(url) OrElse Not EnsureReady() Then Return String.Empty
+            Try
+                If Directory.Exists(outputFolder) Then Directory.Delete(outputFolder, True)
+                Directory.CreateDirectory(outputFolder)
+                Dim strArgs As String = String.Format("--no-playlist --no-warnings --no-part --no-mtime -f ""{0}"" --merge-output-format mkv -o ""{1}""",
+                                                      formatSelection, Path.Combine(outputFolder, "output.%(ext)s"))
+                If Master.isWindows Then strArgs = String.Format("{0} --ffmpeg-location ""{1}""", strArgs, Functions.GetFFMpeg)
+                strArgs = String.Format("{0} ""{1}""", strArgs, url)
+                Dim strOut As String = String.Empty
+                Dim strErr As String = String.Empty
+                Dim iExit As Integer = Run(strArgs, 900000, strOut, strErr)
+                Dim strFile As String = Directory.GetFiles(outputFolder, "output.*").FirstOrDefault(Function(f) Not f.EndsWith(".part") AndAlso Not f.EndsWith(".ytdl"))
+                If iExit = 0 AndAlso Not String.IsNullOrEmpty(strFile) Then
+                    Return strFile
+                End If
+                _Logger.Warn(String.Format("[yt-dlp] download failed for {0} [{1}] (exit {2}): {3}", url, formatSelection, iExit, strErr.Trim))
+            Catch ex As Exception
+                _Logger.Error(ex, New StackFrame().GetMethod().Name)
+            End Try
+            Return String.Empty
+        End Function
+
+        ''' <summary>
+        ''' Searches YouTube and returns the video ids of the first results
+        ''' </summary>
+        Public Shared Function Search(ByVal searchString As String, ByVal maxResults As Integer) As List(Of String)
+            Dim lstIds As New List(Of String)
+            If String.IsNullOrEmpty(searchString) OrElse Not EnsureReady() Then Return lstIds
+            Dim strOut As String = String.Empty
+            Dim strErr As String = String.Empty
+            Dim strQuery As String = searchString.Replace("""", " ")
+            Dim iExit As Integer = Run(String.Format("-J --flat-playlist --no-warnings ""ytsearch{0}:{1}""", maxResults, strQuery), 60000, strOut, strErr)
+            If iExit = 0 AndAlso Not String.IsNullOrEmpty(strOut) Then
+                Try
+                    Dim jEntries = TryCast(JObject.Parse(strOut)("entries"), JArray)
+                    If jEntries IsNot Nothing Then
+                        For Each jEntry As JToken In jEntries
+                            Dim strId As String = jEntry.Value(Of String)("id")
+                            If Not String.IsNullOrEmpty(strId) AndAlso Not lstIds.Contains(strId) Then lstIds.Add(strId)
+                        Next
+                    End If
+                Catch ex As Exception
+                    _Logger.Error(ex, "[yt-dlp] could not parse search result")
+                End Try
+            Else
+                _Logger.Warn(String.Format("[yt-dlp] search failed (exit {0}): {1}", iExit, strErr.Trim))
+            End If
+            Return lstIds
+        End Function
+
+        Private Shared Function Run(ByVal arguments As String, ByVal timeoutMs As Integer, ByRef stdOut As String, ByRef stdErr As String) As Integer
+            Try
+                Using pYtDlp As New Process()
+                    pYtDlp.StartInfo.FileName = ExePath
+                    'ignore any personal yt-dlp config (e.g. --write-thumbnail) so Ember gets exactly what it asked for
+                    pYtDlp.StartInfo.Arguments = String.Concat("--ignore-config ", arguments)
+                    pYtDlp.StartInfo.UseShellExecute = False
+                    pYtDlp.StartInfo.CreateNoWindow = True
+                    pYtDlp.StartInfo.RedirectStandardOutput = True
+                    pYtDlp.StartInfo.RedirectStandardError = True
+                    pYtDlp.StartInfo.StandardOutputEncoding = System.Text.Encoding.UTF8
+                    pYtDlp.StartInfo.StandardErrorEncoding = System.Text.Encoding.UTF8
+                    pYtDlp.StartInfo.EnvironmentVariables("PYTHONIOENCODING") = "utf-8"
+                    pYtDlp.Start()
+                    Dim tOut As Task(Of String) = pYtDlp.StandardOutput.ReadToEndAsync()
+                    Dim tErr As Task(Of String) = pYtDlp.StandardError.ReadToEndAsync()
+                    If Not pYtDlp.WaitForExit(timeoutMs) Then
+                        Try
+                            pYtDlp.Kill()
+                        Catch
+                        End Try
+                        stdOut = String.Empty
+                        stdErr = "timeout"
+                        Return -1
+                    End If
+                    pYtDlp.WaitForExit()
+                    stdOut = tOut.Result
+                    stdErr = tErr.Result
+                    Return pYtDlp.ExitCode
+                End Using
+            Catch ex As Exception
+                _Logger.Error(ex, String.Concat("[yt-dlp] could not start ", ExePath))
+                stdOut = String.Empty
+                stdErr = ex.Message
+                Return -1
+            End Try
+        End Function
+
+#End Region 'Methods
 
     End Class
 
