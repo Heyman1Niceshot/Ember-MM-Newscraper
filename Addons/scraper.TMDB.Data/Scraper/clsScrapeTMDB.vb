@@ -542,17 +542,20 @@ Public Class Scraper
             Dim nTrailers As New List(Of TMDbLib.Objects.General.Video)
             If Result.Videos IsNot Nothing AndAlso Result.Videos.Results.Count > 0 Then
                 nTrailers = Result.Videos.Results
-            ElseIf RunFallback_Movie(Result.Id) AndAlso _Fallback_Movie.Videos Is Nothing AndAlso _Fallback_Movie.Videos.Results.Count > 0 Then
+            ElseIf RunFallback_Movie(Result.Id) AndAlso _Fallback_Movie.Videos IsNot Nothing AndAlso _Fallback_Movie.Videos.Results.Count > 0 Then
                 nTrailers = _Fallback_Movie.Videos.Results
             End If
 
-            For Each aTrailer In nTrailers
-                Dim nTrailer = YouTube.Scraper.GetVideoDetails(aTrailer.Key)
-                If nTrailer IsNot Nothing Then
-                    nMovie.Trailer = nTrailer.UrlForNfo
-                    Exit For
-                End If
-            Next
+            'Use the YouTube key TMDB already provides instead of checking every video through the YouTube library,
+            'which can no longer parse YouTube pages and costs about one second per video before failing.
+            'Prefer a video of type "Trailer", then "Teaser", then any other YouTube video.
+            Dim nYouTubeVideos = nTrailers.Where(Function(f) f IsNot Nothing AndAlso Not String.IsNullOrEmpty(f.Key) AndAlso String.Equals(f.Site, "YouTube", StringComparison.OrdinalIgnoreCase)).ToList
+            Dim nBestVideo = If(nYouTubeVideos.FirstOrDefault(Function(f) String.Equals(f.Type, "Trailer", StringComparison.OrdinalIgnoreCase)),
+                             If(nYouTubeVideos.FirstOrDefault(Function(f) String.Equals(f.Type, "Teaser", StringComparison.OrdinalIgnoreCase)),
+                                nYouTubeVideos.FirstOrDefault()))
+            If nBestVideo IsNot Nothing Then
+                nMovie.Trailer = String.Concat("http://www.youtube.com/watch?v=", nBestVideo.Key)
+            End If
         End If
 
         If bwTMDB.CancellationPending Then Return Nothing
