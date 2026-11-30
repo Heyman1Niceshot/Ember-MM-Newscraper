@@ -992,6 +992,8 @@ Public Class Settings
     Public Property TVEpisodeActorThumbsFrodo() As Boolean = False
     Public Property TVEpisodeNFOFrodo() As Boolean = False
     Public Property TVEpisodePosterFrodo() As Boolean = False
+    'Kodi v22+: each episode of a multi-episode file gets its own NFO and thumb (<file>-S01E02.nfo / <file>-S01E02-thumb.jpg)
+    Public Property TVEpisodeMultiEpisodeSeparateFrodo() As Boolean = False
     Public Property TVSeasonBannerFrodo() As Boolean = False
     Public Property TVSeasonFanartFrodo() As Boolean = False
     Public Property TVSeasonPosterFrodo() As Boolean = False

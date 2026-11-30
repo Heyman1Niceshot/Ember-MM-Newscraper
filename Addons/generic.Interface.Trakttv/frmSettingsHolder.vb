@@ -51,6 +51,11 @@ Public Class frmSettingsHolder
         gbGetWatchedState.Text = Master.eLang.GetString(1070, "Get Watched State")
         gbGetWatchedStateMovies.Text = Master.eLang.GetString(36, "Movies")
         gbGetWatchedStateTVEpisodes.Text = Master.eLang.GetString(682, "Episodes")
+
+        'Trakt account: own Client ID (with instructions) and sign-in, shared by all Trakt modules
+        Dim btnTraktAccount As New Button With {.Text = "Trakt account...", .AutoSize = True, .Anchor = AnchorStyles.Left}
+        AddHandler btnTraktAccount.Click, Sub() TraktAuth.ShowAccountDialog()
+        tblSettingsTop.Controls.Add(btnTraktAccount, 1, 0)
     End Sub
 
     Private Sub EnableApplyButton() Handles _

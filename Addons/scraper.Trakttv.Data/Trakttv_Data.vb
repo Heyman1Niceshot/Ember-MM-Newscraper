@@ -298,14 +298,13 @@ Public Class Addon
         Dim nDBElement = oDBElement
         If ScrapeModifiers.MainNFO Then
             Dim FilteredOptions As Structures.ScrapeOptions = Functions.ScrapeOptionsAndAlso(ScrapeOptions, ConfigScrapeOptions_Movie)
-            Dim nResult = Task.Run(Function() _TraktAPI_Movie.GetInfo_Movie(_TraktAPI_Movie.GetID_Trakt(nDBElement), FilteredOptions))
-            If nResult.Exception Is Nothing AndAlso nResult.Result IsNot Nothing Then
-                nMovie = nResult.Result
-            ElseIf nResult.Exception IsNot Nothing Then
-                logger.Error(String.Concat("[Tracktv_Data] [Scraper_Movie]: ", nResult.Exception.InnerException.Message))
-                Task.Run(Function() _TraktAPI_Movie.RefreshAuthorization())
-                logger.Error("[Tracktv_Data] [Scraper_Movie] [Abort] API error")
-            End If
+            'A Trakt error (e.g. 403 Forbidden) only skips Trakt for this movie, it must not end up in Ember's global error box
+            Try
+                nMovie = Task.Run(Function() _TraktAPI_Movie.GetInfo_Movie(_TraktAPI_Movie.GetID_Trakt(nDBElement), FilteredOptions)).Result
+            Catch ex As Exception
+                logger.Error(String.Concat("[Tracktv_Data] [Scraper_Movie] [Abort] API error: ", GetErrorMessage(ex)))
+                nMovie = Nothing
+            End Try
         End If
 
         logger.Trace("[Tracktv_Data] [Scraper_Movie] [Done]")
@@ -330,17 +329,19 @@ Public Class Addon
             (ScrapeModifiers.withEpisodes AndAlso ScrapeModifiers.EpisodeNFO) OrElse
             (ScrapeModifiers.withSeasons AndAlso ScrapeModifiers.SeasonNFO)) Then
             Dim FilteredOptions As Structures.ScrapeOptions = Functions.ScrapeOptionsAndAlso(ScrapeOptions, ConfigScrapeOptions_TV)
-            Dim nResult = _TraktAPI_TV.GetInfo_TVShow(_TraktAPI_TV.GetID_Trakt(oDBElement), FilteredOptions, ScrapeModifiers, oDBElement.Episodes)
-            While Not nResult.IsCompleted
-                Threading.Thread.Sleep(50)
-            End While
-            If nResult.Exception Is Nothing AndAlso nResult.Result IsNot Nothing Then
-                nTVShow = nResult.Result
-            ElseIf nResult.Exception IsNot Nothing Then
-                logger.Error(String.Concat("[Tracktv_Data] [Scraper_TV]: ", nResult.Exception.InnerException.Message))
-                Task.Run(Function() _TraktAPI_TV.RefreshAuthorization())
-                logger.Error("[Tracktv_Data] [Scraper_TV] [Abort] API error")
-            End If
+            Try
+                Dim nResult = _TraktAPI_TV.GetInfo_TVShow(_TraktAPI_TV.GetID_Trakt(oDBElement), FilteredOptions, ScrapeModifiers, oDBElement.Episodes)
+                While Not nResult.IsCompleted
+                    Threading.Thread.Sleep(50)
+                End While
+                If nResult.Exception Is Nothing AndAlso nResult.Result IsNot Nothing Then
+                    nTVShow = nResult.Result
+                ElseIf nResult.Exception IsNot Nothing Then
+                    logger.Error(String.Concat("[Tracktv_Data] [Scraper_TV] [Abort] API error: ", GetErrorMessage(nResult.Exception)))
+                End If
+            Catch ex As Exception
+                logger.Error(String.Concat("[Tracktv_Data] [Scraper_TV] [Abort] API error: ", GetErrorMessage(ex)))
+            End Try
         End If
 
         logger.Trace("[Tracktv_Data] [Scraper_TV] [Done]")
@@ -360,17 +361,19 @@ Public Class Addon
 
         Dim FilteredOptions As Structures.ScrapeOptions = Functions.ScrapeOptionsAndAlso(ScrapeOptions, ConfigScrapeOptions_TV)
         If FilteredOptions.bEpisodeRating OrElse FilteredOptions.bEpisodeUserRating Then
-            Dim nResult = _TraktAPI_TV.GetInfo_TVEpisode(_TraktAPI_TV.GetID_Trakt(oDBElement, True), oDBElement.TVEpisode.Season, oDBElement.TVEpisode.Episode, FilteredOptions)
-            While Not nResult.IsCompleted
-                Threading.Thread.Sleep(50)
-            End While
-            If nResult.Exception Is Nothing AndAlso nResult.Result IsNot Nothing Then
-                nTVEpisode = nResult.Result
-            ElseIf nResult.Exception IsNot Nothing Then
-                logger.Error(String.Concat("[Tracktv_Data] [Scraper_TVEpisode]: ", nResult.Exception.InnerException.Message))
-                Task.Run(Function() _TraktAPI_TV.RefreshAuthorization())
-                logger.Error("[Tracktv_Data] [Scraper_TVEpisode] [Abort] API error")
-            End If
+            Try
+                Dim nResult = _TraktAPI_TV.GetInfo_TVEpisode(_TraktAPI_TV.GetID_Trakt(oDBElement, True), oDBElement.TVEpisode.Season, oDBElement.TVEpisode.Episode, FilteredOptions)
+                While Not nResult.IsCompleted
+                    Threading.Thread.Sleep(50)
+                End While
+                If nResult.Exception Is Nothing AndAlso nResult.Result IsNot Nothing Then
+                    nTVEpisode = nResult.Result
+                ElseIf nResult.Exception IsNot Nothing Then
+                    logger.Error(String.Concat("[Tracktv_Data] [Scraper_TVEpisode] [Abort] API error: ", GetErrorMessage(nResult.Exception)))
+                End If
+            Catch ex As Exception
+                logger.Error(String.Concat("[Tracktv_Data] [Scraper_TVEpisode] [Abort] API error: ", GetErrorMessage(ex)))
+            End Try
         End If
 
         logger.Trace("[Tracktv_Data] [Scraper_TVEpisode] [Done]")
@@ -385,6 +388,12 @@ Public Class Addon
     ''' <remarks></remarks>
     Public Function Scraper_TVSeason(ByRef oDBElement As Database.DBElement, ByVal ScrapeOptions As Structures.ScrapeOptions) As Interfaces.ModuleResult_Data_TVSeason Implements Interfaces.ScraperModule_Data_TV.Scraper_TVSeason
         Return New Interfaces.ModuleResult_Data_TVSeason With {.Result = Nothing}
+    End Function
+
+    Private Shared Function GetErrorMessage(ByVal ex As Exception) As String
+        Dim tAggregate = TryCast(ex, AggregateException)
+        If tAggregate IsNot Nothing Then ex = tAggregate.Flatten.InnerExceptions.FirstOrDefault
+        Return If(ex Is Nothing, "unknown error", String.Concat(ex.GetType.Name, ": ", ex.Message))
     End Function
 
     Function GetMovieStudio(ByRef DBMovie As Database.DBElement, ByRef studio As List(Of String)) As Interfaces.ModuleResult Implements Interfaces.ScraperModule_Data_Movie.GetMovieStudio

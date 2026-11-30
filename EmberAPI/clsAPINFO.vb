@@ -2056,6 +2056,7 @@ Public Class NFO
                         xmlSer = New XmlSerializer(GetType(MediaContainers.TVShow))
                         xmlShow = DirectCast(xmlSer.Deserialize(xmlSR), MediaContainers.TVShow)
                         xmlShow = CleanNFO_TVShow(xmlShow)
+                        MergeKodiSeasonTags(xmlShow)
                     End Using
                 End If
 
@@ -2267,7 +2268,14 @@ Public Class NFO
                 Dim EpList As New List(Of MediaContainers.EpisodeDetails)
                 Dim sBuilder As New StringBuilder
 
+                'Kodi v22+: an episode of a multi-episode file gets its own NFO ("<file>-S01E02.nfo") with only its own <episodedetails>
+                Dim sMultiSuffix As String = FileUtils.GetFilenameList.MultiEpisodeSuffix(tDBElement)
+
                 For Each a In FileUtils.GetFilenameList.TVEpisode(tDBElement, Enums.ModifierType.EpisodeNFO)
+                    EpList.Clear()
+                    sBuilder.Clear()
+                    Dim bSeparateNFO As Boolean = Not String.IsNullOrEmpty(sMultiSuffix) AndAlso a.EndsWith(String.Concat(sMultiSuffix, ".nfo"), StringComparison.OrdinalIgnoreCase)
+
                     If Not Master.eSettings.GeneralOverwriteNfo Then
                         RenameNonConfNFO_TVEpisode(a, False)
                     End If
@@ -2292,11 +2300,14 @@ Public Class NFO
                             parID.Value = tDBElement.ID
                             parFilename.Value = tDBElement.Filename
 
-                            Using SQLreader As SQLite.SQLiteDataReader = SQLCommand.ExecuteReader
-                                While SQLreader.Read
-                                    EpList.Add(Master.DB.Load_TVEpisode(Convert.ToInt64(SQLreader("idEpisode")), False).TVEpisode)
-                                End While
-                            End Using
+                            If Not bSeparateNFO Then
+                                'Kodi v21 and older: all episodes of a multi-episode file are stacked in one NFO
+                                Using SQLreader As SQLite.SQLiteDataReader = SQLCommand.ExecuteReader
+                                    While SQLreader.Read
+                                        EpList.Add(Master.DB.Load_TVEpisode(Convert.ToInt64(SQLreader("idEpisode")), False).TVEpisode)
+                                    End While
+                                End Using
+                            End If
 
                             EpList.Add(tTVEpisode)
 
@@ -2347,6 +2358,28 @@ Public Class NFO
         End Try
     End Sub
 
+    ''' <summary>
+    ''' Takes season names (&lt;namedseason&gt;) and Kodi v22+ season plots (&lt;seasonplot&gt;) from a tvshow.nfo
+    ''' into the season list, where Ember's own &lt;seasons&gt; block has no title or plot for that season
+    ''' </summary>
+    Private Shared Sub MergeKodiSeasonTags(ByRef xmlShow As MediaContainers.TVShow)
+        If xmlShow Is Nothing Then Return
+        For Each tText As MediaContainers.SeasonText In xmlShow.NamedSeasons.Concat(xmlShow.SeasonPlots)
+            If tText.Number < 0 OrElse String.IsNullOrEmpty(tText.Text) Then Continue For
+            Dim iSeason As Integer = tText.Number
+            Dim tSeason As MediaContainers.SeasonDetails = xmlShow.Seasons.Seasons.FirstOrDefault(Function(f) f.Season = iSeason)
+            If tSeason Is Nothing Then
+                tSeason = New MediaContainers.SeasonDetails With {.Season = iSeason}
+                xmlShow.Seasons.Seasons.Add(tSeason)
+            End If
+            If xmlShow.NamedSeasons.Contains(tText) Then
+                If Not tSeason.TitleSpecified Then tSeason.Title = tText.Text.Trim
+            Else
+                If Not tSeason.PlotSpecified Then tSeason.Plot = tText.Text.Trim
+            End If
+        Next
+    End Sub
+
     Public Shared Sub SaveToNFO_TVShow(ByRef tDBElement As Database.DBElement)
         Try
             Dim params As New List(Of Object)(New Object() {tDBElement})
@@ -2373,6 +2406,14 @@ Public Class NFO
                         tTVShow.BlankId()
                     End If
                 End If
+
+                'Kodi season names and (v22+) season plots
+                tTVShow.NamedSeasons.Clear()
+                tTVShow.SeasonPlots.Clear()
+                For Each tSeason As MediaContainers.SeasonDetails In tTVShow.Seasons.Seasons.Where(Function(f) f.Season >= 0).OrderBy(Function(f) f.Season)
+                    If tSeason.TitleSpecified Then tTVShow.NamedSeasons.Add(New MediaContainers.SeasonText With {.Number = tSeason.Season, .Text = tSeason.Title})
+                    If tSeason.PlotSpecified Then tTVShow.SeasonPlots.Add(New MediaContainers.SeasonText With {.Number = tSeason.Season, .Text = tSeason.Plot})
+                Next
 
                 'digit grouping symbol for Votes count
                 If Master.eSettings.GeneralDigitGrpSymbolVotes Then

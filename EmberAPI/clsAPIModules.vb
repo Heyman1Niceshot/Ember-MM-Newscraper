@@ -33,6 +33,8 @@ Public Class ModulesManager
     'Dependency DLLs found in the module folders. They are loaded only when a module asks for them (see ResolveAssembly)
     Public Shared DependencyList As New List(Of DependencyListItem)
     Private Shared ReadOnly AssemblyListLock As New Object
+    'Modules that could not be loaded at startup (file name and reason). One bad module no longer stops all the others.
+    Public Shared FailedModules As New List(Of String)
     Public Shared VersionList As New List(Of VersionItem)
 
     Public externalGenericModules As New List(Of _externalGenericModuleClass)
@@ -146,8 +148,49 @@ Public Class ModulesManager
     End Sub
 
     Private Sub bwLoadModules_RunWorkerCompleted(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwLoadModules.RunWorkerCompleted
+        If e.Error IsNot Nothing Then
+            logger.Error(e.Error, "[ModulesManager] [LoadModules] failed")
+            FailedModules.Add(String.Concat("Module loading stopped: ", e.Error.Message))
+        End If
         BuildVersionList()
+        If FailedModules.Count > 0 AndAlso Not Master.isCL Then
+            MessageBox.Show(String.Concat("These modules could not be loaded and are switched off for now. All other modules work normally.",
+                                          Environment.NewLine, Environment.NewLine,
+                                          String.Join(Environment.NewLine, FailedModules),
+                                          Environment.NewLine, Environment.NewLine,
+                                          "Usually a file in that module's folder is missing or from a different version. Copying the module folder again from the release zip fixes it. Details are in the log."),
+                            "Ember Media Manager", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+        End If
     End Sub
+
+    <System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet:=System.Runtime.InteropServices.CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function DeleteFile(ByVal lpFileName As String) As <System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)> Boolean
+    End Function
+
+    ''' <summary>
+    ''' Removes the Windows "downloaded from the internet" mark (Zone.Identifier stream) from all files in the modules folder.
+    ''' Blocked DLLs are refused by .NET, which used to make all scrapers disappear after copying a module from a zip file.
+    ''' </summary>
+    Private Shared Sub UnblockFiles(ByVal strFolder As String)
+        Try
+            For Each strFile As String In Directory.GetFiles(strFolder, "*", SearchOption.AllDirectories)
+                If DeleteFile(String.Concat(strFile, ":Zone.Identifier")) Then
+                    logger.Info(String.Format("[ModulesManager] [UnblockFiles] Unblocked: {0}", strFile))
+                End If
+            Next
+        Catch ex As Exception
+            logger.Warn(ex, "[ModulesManager] [UnblockFiles]")
+        End Try
+    End Sub
+
+    Private Shared Function DescribeLoadError(ByVal ex As Exception) As String
+        Dim rtle = TryCast(ex, Reflection.ReflectionTypeLoadException)
+        If rtle IsNot Nothing AndAlso rtle.LoaderExceptions IsNot Nothing Then
+            Dim lstMessages = rtle.LoaderExceptions.Where(Function(f) f IsNot Nothing).Select(Function(f) f.Message).Distinct().ToList
+            If lstMessages.Count > 0 Then Return String.Join(" ", lstMessages)
+        End If
+        Return ex.Message
+    End Function
 
     Public Function GetMovieCollectionID(ByVal imdbIdOrTmdbId As String) As Integer
         Dim TMDbCollectionId As Integer = -1
@@ -251,7 +294,9 @@ Public Class ModulesManager
 
         logger.Trace("[ModulesManager] [LoadModules] [Start]")
 
+        FailedModules.Clear()
         If Directory.Exists(moduleLocation) Then
+            UnblockFiles(moduleLocation)
             'add each .dll file to AssemblyList
             'Only the module DLLs themselves (scraper.* and generic.*) are loaded and scanned for module types.
             'All other DLLs are dependencies: remember where they are and load them on demand in ResolveAssembly.
@@ -261,11 +306,16 @@ Public Class ModulesManager
                     Dim strFileName As String = Path.GetFileName(inFile)
                     If strFileName.StartsWith("scraper.", StringComparison.OrdinalIgnoreCase) OrElse
                         strFileName.StartsWith("generic.", StringComparison.OrdinalIgnoreCase) Then
-                        'Modules go into the default load context, so they share EmberAPI and its types with the main program
-                        Dim nAssembly As Reflection.Assembly = Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(inFile)
-                        SyncLock AssemblyListLock
-                            AssemblyList.Add(New AssemblyListItem With {.Assembly = nAssembly, .AssemblyName = nAssembly.GetName.Name, .AssemblyVersion = nAssembly.GetName().Version, .IsModule = True})
-                        End SyncLock
+                        Try
+                            'Modules go into the default load context, so they share EmberAPI and its types with the main program
+                            Dim nAssembly As Reflection.Assembly = Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(inFile)
+                            SyncLock AssemblyListLock
+                                AssemblyList.Add(New AssemblyListItem With {.Assembly = nAssembly, .AssemblyName = nAssembly.GetName.Name, .AssemblyVersion = nAssembly.GetName().Version, .IsModule = True})
+                            End SyncLock
+                        Catch ex As Exception
+                            logger.Error(ex, String.Format("[ModulesManager] [LoadModules] Can't load module file: {0}", inFile))
+                            FailedModules.Add(String.Concat(strFileName, ": ", DescribeLoadError(ex)))
+                        End Try
                     Else
                         Try
                             Dim nName As Reflection.AssemblyName = Reflection.AssemblyName.GetAssemblyName(inFile)
@@ -285,6 +335,7 @@ Public Class ModulesManager
                 lstModuleAssemblies = AssemblyList.Where(Function(f) f.IsModule).ToList
             End SyncLock
             For Each tAssemblyItem As AssemblyListItem In lstModuleAssemblies
+              Try
                 'Loop through each of the assemeblies type
                 For Each fileType As Type In tAssemblyItem.Assembly.GetTypes
 
@@ -559,6 +610,11 @@ Public Class ModulesManager
                         End If
                     End If
                 Next
+              Catch ex As Exception
+                'A broken module (missing or wrong-version dependency, blocked file, error in its Init) only switches off itself
+                logger.Error(ex, String.Format("[ModulesManager] [LoadModules] Can't load module: {0}", tAssemblyItem.AssemblyName))
+                FailedModules.Add(String.Concat(tAssemblyItem.Assembly.ManifestModule.Name, ": ", DescribeLoadError(ex)))
+              End Try
             Next
 
             'Modules ordering
