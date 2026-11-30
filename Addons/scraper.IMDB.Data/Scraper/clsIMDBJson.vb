@@ -26,6 +26,7 @@ Public Class MainColumnData
     Public Property Synopses As PlotConnection 'Complete plot text in Edge node
     Public Property PrimaryImage As PrimaryImage 'URL and details of the primary image
     Public Property ReleaseDate As ReleaseDate 'Release date 
+    Public Property ReleaseYear As YearRange 'Year shown for the title, e.g. 2017 (not depending on the visitor's country)
     Public Property Certificates As CertificatesConnection 'All certifications for all countries e.g. "United States:R", "United States:TV-MA"
     Public Property Series As Series 'Series information
     Public Property Taglines As TaglineConnection
@@ -113,6 +114,12 @@ End Class
 
 Public Class Caption
     Public Property PlainText As String
+    Public Property __typename As String
+End Class
+
+Public Class YearRange
+    Public Property Year As Nullable(Of Integer)
+    Public Property EndYear As Nullable(Of Integer)
     Public Property __typename As String
 End Class
 

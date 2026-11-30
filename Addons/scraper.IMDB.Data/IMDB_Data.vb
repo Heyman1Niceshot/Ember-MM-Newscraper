@@ -169,6 +169,7 @@ Public Class IMDB_Data
         _setup_Movie.chkVideoTitles.Checked = _SpecialSettings_Movie.SearchVideoTitles
         _setup_Movie.chkShortTitles.Checked = _SpecialSettings_Movie.SearchShortTitles
         _setup_Movie.chkStudiowithDistributors.Checked = _SpecialSettings_Movie.StudiowithDistributors
+        _setup_Movie.chkEarliestReleaseDate.Checked = _SpecialSettings_Movie.EarliestReleaseDate
 
         _setup_Movie.orderChanged()
 
@@ -262,6 +263,7 @@ Public Class IMDB_Data
         _SpecialSettings_Movie.SearchVideoTitles = AdvancedSettings.GetBooleanSetting("SearchVideoTitles", False, , Enums.ContentType.Movie)
         _SpecialSettings_Movie.SearchShortTitles = AdvancedSettings.GetBooleanSetting("SearchShortTitles", False, , Enums.ContentType.Movie)
         _SpecialSettings_Movie.StudiowithDistributors = AdvancedSettings.GetBooleanSetting("StudiowithDistributors", False, , Enums.ContentType.Movie)
+        _SpecialSettings_Movie.EarliestReleaseDate = AdvancedSettings.GetBooleanSetting("EarliestReleaseDate", True, , Enums.ContentType.Movie)
     End Sub
 
     Sub LoadSettings_TV()
@@ -320,6 +322,7 @@ Public Class IMDB_Data
             settings.SetSetting("ForceTitleLanguage", _SpecialSettings_Movie.ForceTitleLanguage, , , Enums.ContentType.Movie)
             settings.SetSetting("BrowserPriority", _SpecialSettings_Movie.BrowserPriority, , , Enums.ContentType.Movie)
             settings.SetBooleanSetting("StudiowithDistributors", _SpecialSettings_Movie.StudiowithDistributors, , , Enums.ContentType.Movie)
+            settings.SetBooleanSetting("EarliestReleaseDate", _SpecialSettings_Movie.EarliestReleaseDate, , , Enums.ContentType.Movie)
         End Using
     End Sub
 
@@ -380,6 +383,7 @@ Public Class IMDB_Data
         _SpecialSettings_Movie.SearchVideoTitles = _setup_Movie.chkVideoTitles.Checked
         _SpecialSettings_Movie.SearchShortTitles = _setup_Movie.chkShortTitles.Checked
         _SpecialSettings_Movie.StudiowithDistributors = _setup_Movie.chkStudiowithDistributors.Checked
+        _SpecialSettings_Movie.EarliestReleaseDate = _setup_Movie.chkEarliestReleaseDate.Checked
 
         SaveSettings_Movie()
         If DoDispose Then
@@ -615,6 +619,7 @@ Public Class IMDB_Data
         Dim SearchVideoTitles As Boolean
         Dim SearchShortTitles As Boolean
         Dim StudiowithDistributors As Boolean
+        Dim EarliestReleaseDate As Boolean
 
 #End Region 'Fields
 
