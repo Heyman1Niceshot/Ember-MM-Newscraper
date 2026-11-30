@@ -9667,7 +9667,7 @@ Public Class frmMain
                                        .Dock = DockStyle.Fill,
                                        .Font = TopPanelColors.Rating.Font,
                                        .ForeColor = TopPanelColors.Rating.ForeColor,
-                                       .Text = If(rating.Max = 100, String.Concat(rating.Value.ToString, "%"), String.Concat(rating.Value.ToString, " / ", rating.Max.ToString)),
+                                       .Text = If(rating.Max = 100, String.Concat(Math.Round(rating.Value, 1).ToString, "%"), String.Concat(Math.Round(rating.Value, 1).ToString, " / ", rating.Max.ToString)),
                                        .TextAlign = ContentAlignment.TopCenter
                                        }, i, 2)
             i += 1
