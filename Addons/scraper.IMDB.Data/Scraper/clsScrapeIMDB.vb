@@ -1303,12 +1303,27 @@ Public Class Scraper
             For Each ndPlot In ndPlotEdges
                 'Only return the first outline
                 If ndPlot IsNot Nothing AndAlso ndPlot.Node IsNot Nothing AndAlso ndPlot.Node.PlotText IsNot Nothing Then
-                    Return ndPlot.Node.PlotText.plaidHtml
+                    'IMDb marks this as markdown, but the text is HTML encoded
+                    '(e.g. &quot; or &#39;) and can contain tags, so clean it up
+                    Return CleanHtmlText(ndPlot.Node.PlotText.plaidHtml)
                 End If
             Next
         End If
 
         Return Nothing
+    End Function
+
+    Private Function CleanHtmlText(ByVal strText As String) As String
+        If String.IsNullOrEmpty(strText) Then Return strText
+        Dim strResult = Regex.Replace(strText, "<br\s*/?>", " ", RegexOptions.IgnoreCase)
+        strResult = Regex.Replace(strResult, "<[^>]+>", String.Empty)
+        'decode up to 3 times to also handle double encoded text like &amp;quot;
+        For i As Integer = 1 To 3
+            Dim strDecoded = WebUtility.HtmlDecode(strResult)
+            If strDecoded = strResult Then Exit For
+            strResult = strDecoded
+        Next
+        Return strResult.Trim
     End Function
 
     Private Function ParsePlot(ByRef json_data As IMDBJson) As String
