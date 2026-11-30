@@ -76,78 +76,46 @@ Public Class clsAPITrakt
 #Region "Methods"
 
     Public Function CheckConnection() As Boolean
-        Try
-            Dim APIResult = Task.Run(Function() _client.Authentication.CheckIfAuthorizationIsExpiredOrWasRevokedAsync(True))
-            If APIResult.Result.First AndAlso APIResult.Result.Second IsNot Nothing Then
-                _client.Authorization = APIResult.Result.Second
-                RaiseEvent NewTokenCreated()
-            ElseIf APIResult.Result.First OrElse _client.Authorization.IsExpired OrElse Not _client.Authorization.IsValid Then
-                CreateAPI(New Addon.AddonSettings, _client.ClientId, _client.ClientSecret)
-            End If
-        Catch ex As Exception
-            CreateAPI(New Addon.AddonSettings, _client.ClientId, _client.ClientSecret)
-        End Try
-        Return Not _client.Authorization.IsExpired AndAlso _client.Authorization.IsValid
+        Return ApplyTokens(TraktAuth.GetTokens(True))
     End Function
 
+    ''' <summary>
+    ''' Sets up the Trakt client with the user's own Client ID and the shared sign-in (see EmberAPI.TraktAuth).
+    ''' The built-in Client ID/Secret and the per-module tokens passed in are no longer used: since late 2025 Trakt
+    ''' only lets users sign in to apps they own.
+    ''' </summary>
     Public Sub CreateAPI(ByVal tAddonSettings As Addon.AddonSettings, ByVal clientId As String, ByVal clientSecret As String)
-        'Default lifetime of an AccessToken is 90 days. 
-        'So we set the default CreatedAt age to 91 days to get shure that the default value Is to old And a New AccessToken has to be created.
-        Dim dCreatedAt As Date = Date.Today.AddDays(-91)
-        Dim iCreatedAt As Long = 0
-        Dim iExpiresIn As Integer = 0
-
-        Integer.TryParse(tAddonSettings.APIExpiresInSeconds, iExpiresIn)
-        If Long.TryParse(tAddonSettings.APICreated, iCreatedAt) Then
-            dCreatedAt = Functions.ConvertFromUnixTimestamp(iCreatedAt)
-        End If
-
-        _client = New TraktClient(clientId, clientSecret)
-        _client.Authorization = Authentication.TraktAuthorization.CreateWith(dCreatedAt, iExpiresIn, tAddonSettings.APIAccessToken, tAddonSettings.APIRefreshToken)
-
-        If Not _client.IsValidForUseWithAuthorization Then
-            If _client.Authorization.IsRefreshPossible Then
-                RefreshAuthorization()
-            End If
-        End If
-
-        If Not _client.IsValidForUseWithAuthorization Then
-            Try
-                Dim strActivationURL = _client.OAuth.CreateAuthorizationUrl()
-                Using dAuthorize As New frmAuthorize
-                    If dAuthorize.ShowDialog(strActivationURL) = DialogResult.OK Then
-                        Dim APIResult = Task.Run(Function() _client.OAuth.GetAuthorizationAsync(dAuthorize.Result))
-                        APIResult.Wait()
-                        If _client.IsValidForUseWithAuthorization Then
-                            RaiseEvent NewTokenCreated()
-                        End If
-                    End If
-                End Using
-            Catch ex As Exception
-                logger.Error(ex, New StackFrame().GetMethod().Name)
-            End Try
-        End If
+        ApplyTokens(TraktAuth.GetTokens(True))
     End Sub
 
     Public Function RefreshAuthorization() As Boolean
-        If _client.Authorization.IsRefreshPossible Then
-            Try
-                Dim APIResult = Task.Run(Function() _client.OAuth.RefreshAuthorizationAsync)
-                If APIResult.Result.IsValid Then
-                    _client.Authorization = APIResult.Result
-                    RaiseEvent NewTokenCreated()
-                    Return True
-                End If
-            Catch ex As Exception
-                logger.Error(ex, New StackFrame().GetMethod().Name)
-                _client.Authorization = New Authentication.TraktAuthorization
-                CreateAPI(New Addon.AddonSettings, _client.ClientId, _client.ClientSecret)
-            End Try
-        Else
-            _client.Authorization = New Authentication.TraktAuthorization
-            CreateAPI(New Addon.AddonSettings, String.Empty, String.Empty)
-        End If
-        Return False
+        Return ApplyTokens(If(TraktAuth.ForceRefresh(), TraktAuth.GetTokens(False)))
+    End Function
+
+    ''' <summary>
+    ''' Trakt's firewall (Cloudflare) blocks requests without a User-Agent with 403 "Forbidden - invalid API key or
+    ''' unapproved app". TraktApiSharp 0.11 sends none, but uses its internal static TraktConfiguration.HTTP_CLIENT
+    ''' when it is set, so give it a shared HttpClient with a User-Agent.
+    ''' </summary>
+    Private Shared Sub EnsureUserAgent()
+        Try
+            Dim fHttpClient = GetType(TraktClient).Assembly.GetType("TraktApiSharp.Core.TraktConfiguration").GetField("HTTP_CLIENT", Reflection.BindingFlags.NonPublic Or Reflection.BindingFlags.Public Or Reflection.BindingFlags.Static)
+            If fHttpClient Is Nothing OrElse fHttpClient.GetValue(Nothing) IsNot Nothing Then Return
+            Dim nHttpClient As New Net.Http.HttpClient
+            nHttpClient.DefaultRequestHeaders.UserAgent.ParseAdd(String.Concat("EmberMediaManager/", Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString))
+            fHttpClient.SetValue(Nothing, nHttpClient)
+        Catch ex As Exception
+            logger.Error(ex, "[APITrakt] [EnsureUserAgent]")
+        End Try
+    End Sub
+
+    Private Function ApplyTokens(ByVal tTokens As TraktAuth.Tokens) As Boolean
+        EnsureUserAgent()
+        'No Client Secret is needed with the device sign-in, TraktApiSharp only wants a non-empty value
+        _client = New TraktClient(TraktAuth.ClientId, "unused")
+        If tTokens Is Nothing Then Return False
+        _client.Authorization = Authentication.TraktAuthorization.CreateWith(tTokens.CreatedAt, tTokens.ExpiresInSeconds, tTokens.AccessToken, tTokens.RefreshToken)
+        Return True
     End Function
 
     'Public Function AddToCollection(ByVal tCollectionItems As Objects.Post.Syncs.Collection.TraktSyncCollectionPost) As Objects.Post.Syncs.Collection.Responses.ITraktSyncCollectionPostResponse
@@ -284,11 +252,11 @@ Public Class clsAPITrakt
                         'If nSearchResults.Exception IsNot Nothing Then Return 0
                     End If
                     'search by TMDB ID
-                    If (nSearchResults Is Nothing OrElse nSearchResults.ItemCount = 0) AndAlso tDBElement.Movie.UniqueIDs.TMDbIdSpecified Then
+                    If (nSearchResults Is Nothing OrElse nSearchResults.Count() = 0) AndAlso tDBElement.Movie.UniqueIDs.TMDbIdSpecified Then
                         nSearchResults = Await _client.Search.GetIdLookupResultsAsync(TraktApiSharp.Enums.TraktSearchIdType.TmDB, tDBElement.Movie.UniqueIDs.TMDbId.ToString, TraktApiSharp.Enums.TraktSearchResultType.Movie)
                         'If nSearchResults.Exception IsNot Nothing Then Return 0
                     End If
-                    If nSearchResults IsNot Nothing AndAlso nSearchResults.ItemCount = 1 AndAlso nSearchResults(0).Movie IsNot Nothing Then
+                    If nSearchResults IsNot Nothing AndAlso nSearchResults.Count() = 1 AndAlso nSearchResults(0).Movie IsNot Nothing Then
                         Return nSearchResults(0).Movie.Ids.Trakt
                     Else
                         logger.Info(String.Format("[GetID_Trakt] Could not scrape TraktID from trakt.tv! IMDB: {0} / TMDB: {1}", tDBElement.Movie.UniqueIDs.IMDbId, tDBElement.Movie.UniqueIDs.TMDbId))
@@ -300,16 +268,16 @@ Public Class clsAPITrakt
                         'If nSearchResults.Exception IsNot Nothing Then Return 0
                     End If
                     'search by IMDB ID
-                    If (nSearchResults Is Nothing OrElse nSearchResults.ItemCount = 0) AndAlso tDBElement.TVEpisode.UniqueIDs.IMDbIdSpecified Then
+                    If (nSearchResults Is Nothing OrElse nSearchResults.Count() = 0) AndAlso tDBElement.TVEpisode.UniqueIDs.IMDbIdSpecified Then
                         nSearchResults = Await _client.Search.GetIdLookupResultsAsync(TraktApiSharp.Enums.TraktSearchIdType.ImDB, tDBElement.TVEpisode.UniqueIDs.IMDbId, TraktApiSharp.Enums.TraktSearchResultType.Episode)
                         'If nSearchResults.Exception IsNot Nothing Then Return 0
                     End If
                     'search by TMDB ID
-                    If (nSearchResults Is Nothing OrElse nSearchResults.ItemCount = 0) AndAlso tDBElement.TVEpisode.UniqueIDs.TMDbIdSpecified Then
+                    If (nSearchResults Is Nothing OrElse nSearchResults.Count() = 0) AndAlso tDBElement.TVEpisode.UniqueIDs.TMDbIdSpecified Then
                         nSearchResults = Await _client.Search.GetIdLookupResultsAsync(TraktApiSharp.Enums.TraktSearchIdType.TmDB, tDBElement.TVEpisode.UniqueIDs.TMDbId.ToString, TraktApiSharp.Enums.TraktSearchResultType.Episode)
                         'If nSearchResults.Exception IsNot Nothing Then Return 0
                     End If
-                    If nSearchResults IsNot Nothing AndAlso nSearchResults.ItemCount = 1 AndAlso nSearchResults(0).Episode IsNot Nothing Then
+                    If nSearchResults IsNot Nothing AndAlso nSearchResults.Count() = 1 AndAlso nSearchResults(0).Episode IsNot Nothing Then
                         Return nSearchResults(0).Episode.Ids.Trakt
                     Else
                         logger.Info(String.Format("[GetID_Trakt] Could not scrape TraktID from trakt.tv! TVDB: {0} / IMDB: {1} / TMDB: {2}", tDBElement.TVEpisode.UniqueIDs.TVDbId, tDBElement.TVEpisode.UniqueIDs.IMDbId, tDBElement.TVEpisode.UniqueIDs.TMDbId))
@@ -321,16 +289,16 @@ Public Class clsAPITrakt
                         'If nSearchResults.Exception IsNot Nothing Then Return 0
                     End If
                     'search by IMDB ID
-                    If (nSearchResults Is Nothing OrElse nSearchResults.ItemCount = 0) AndAlso tDBElement.TVShow.UniqueIDs.IMDbIdSpecified Then
+                    If (nSearchResults Is Nothing OrElse nSearchResults.Count() = 0) AndAlso tDBElement.TVShow.UniqueIDs.IMDbIdSpecified Then
                         nSearchResults = Await _client.Search.GetIdLookupResultsAsync(TraktApiSharp.Enums.TraktSearchIdType.ImDB, tDBElement.TVShow.UniqueIDs.IMDbId, TraktApiSharp.Enums.TraktSearchResultType.Show)
                         'If nSearchResults.Exception IsNot Nothing Then Return 0
                     End If
                     'search by TMDB ID
-                    If (nSearchResults Is Nothing OrElse nSearchResults.ItemCount = 0) AndAlso tDBElement.TVShow.UniqueIDs.TMDbIdSpecified Then
+                    If (nSearchResults Is Nothing OrElse nSearchResults.Count() = 0) AndAlso tDBElement.TVShow.UniqueIDs.TMDbIdSpecified Then
                         nSearchResults = Await _client.Search.GetIdLookupResultsAsync(TraktApiSharp.Enums.TraktSearchIdType.TmDB, tDBElement.TVShow.UniqueIDs.TMDbId.ToString, TraktApiSharp.Enums.TraktSearchResultType.Show)
                         'If nSearchResults.Exception IsNot Nothing Then Return 0
                     End If
-                    If nSearchResults IsNot Nothing AndAlso nSearchResults.ItemCount = 1 AndAlso nSearchResults(0).Show IsNot Nothing Then
+                    If nSearchResults IsNot Nothing AndAlso nSearchResults.Count() = 1 AndAlso nSearchResults(0).Show IsNot Nothing Then
                         Return nSearchResults(0).Show.Ids.Trakt
                     Else
                         logger.Info(String.Format("[GetID_Trakt] Could not scrape TraktID from trakt.tv! TVDB: {0} / IMDB: {1} / TMDB: {2}", tDBElement.TVShow.UniqueIDs.TVDbId, tDBElement.TVShow.UniqueIDs.IMDbId, tDBElement.TVShow.UniqueIDs.TMDbId))

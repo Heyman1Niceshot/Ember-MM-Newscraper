@@ -3809,8 +3809,34 @@ Public Class frmMain
         Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.MainNFO, True)
         Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.withEpisodes, True)
 
-        If Not ModulesManager.Instance.ScrapeData_TVShow(tmpShow, ScrapeModifiers, Enums.ScrapeType.SingleScrape, Master.DefaultOptions_TV, True) Then
-            If tmpShow.Episodes.Count > 0 Then
+        'Getting the episode list scrapes the whole show with all episodes, which can take a while. It used to run on the
+        'UI thread, so Ember looked frozen ("Change Episode makes EMM unresponsive"). Run it on its own STA thread
+        '(scrapers may show dialogs) and keep the UI alive meanwhile.
+        Dim bCancelled As Boolean
+        Dim tScrapeError As Exception = Nothing
+        Dim tScrapeThread As New Threading.Thread(Sub()
+                                                      Try
+                                                          bCancelled = ModulesManager.Instance.ScrapeData_TVShow(tmpShow, ScrapeModifiers, Enums.ScrapeType.SingleScrape, Master.DefaultOptions_TV, True)
+                                                      Catch ex As Exception
+                                                          tScrapeError = ex
+                                                      End Try
+                                                  End Sub)
+        tScrapeThread.SetApartmentState(Threading.ApartmentState.STA)
+        tScrapeThread.IsBackground = True
+        Cursor = Cursors.WaitCursor
+        tScrapeThread.Start()
+        While tScrapeThread.IsAlive
+            Application.DoEvents()
+            tScrapeThread.Join(50)
+        End While
+        Cursor = Cursors.Default
+        If tScrapeError IsNot Nothing Then
+            logger.Error(tScrapeError, "[cmnuEpisodeChange_Click] scraping the episode list failed")
+            bCancelled = True
+        End If
+
+        If Not bCancelled Then
+            If tmpShow.Episodes IsNot Nothing AndAlso tmpShow.Episodes.Count > 0 Then
                 Dim dlgChangeEp As New dlgTVChangeEp(tmpShow)
                 If dlgChangeEp.ShowDialog = DialogResult.OK Then
                     If dlgChangeEp.Result.Count > 0 Then
@@ -9593,19 +9619,64 @@ Public Class frmMain
         If pbPoster.Image IsNot Nothing Then pnlPoster.Visible = True
     End Sub
 
+    ''' <summary>
+    ''' Short rating text for the top panel: "6.6" for the usual 0-10 scale, "66%" for 0-100, "3.5 / 5" otherwise.
+    ''' Keeping it short keeps the rating columns narrow, so the title next to them has room.
+    ''' </summary>
+    Private Shared Function FormatRatingValue(ByVal rating As MediaContainers.RatingDetails) As String
+        Dim strValue As String = Math.Round(rating.Value, 1).ToString
+        Select Case rating.Max
+            Case 10
+                Return strValue
+            Case 100
+                Return String.Concat(strValue, "%")
+            Case Else
+                Return String.Concat(strValue, " / ", rating.Max.ToString)
+        End Select
+    End Function
+
     Private Sub FillScreenInfoWithRatings(ByVal ratings As List(Of MediaContainers.RatingDetails), ByVal userRating As Integer, Optional ByVal top250 As Integer = 0)
         For iControl = pnlTopPanelRating.Controls.Count - 1 To 0 Step -1
             pnlTopPanelRating.Controls.RemoveAt(iControl)
         Next
+        'The ratings panel used to fill the space between the title and the info icons, so with 3 or more ratings (or a
+        'long title / narrow window) the leftmost rating was cut off. Dock it to the right with its full width and let the
+        'title area take what is left instead (the title gets clipped rather than a rating).
+        If Not pnlTopPanelRating.Dock = DockStyle.Right Then
+            pnlTopPanelRating.Dock = DockStyle.Right
+            pnlTopPanelRating.AutoSizeMode = AutoSizeMode.GrowAndShrink
+            tblHeader.Dock = DockStyle.Fill
+            tblHeader.BringToFront() 'docked last, so it only gets the remaining space
+            'The title used to live in the first row of tblHeader, so it could never be wider than that column and was cut
+            'off where the ratings start. The strip it is drawn in is free across the whole panel (the ratings and info
+            'icons start below it), so put the title directly on pnlTop, drawn over everything, and keep an empty row of
+            'the same height in tblHeader so the tagline stays where it was.
+            If lblTitle.Parent Is tblHeader Then
+                Dim iTitleHeight As Integer = lblTitle.Height
+                Dim nTitleMargin As Padding = lblTitle.Margin
+                tblHeader.Controls.Remove(lblTitle)
+                tblHeader.Controls.Add(New Label With {
+                                       .AutoSize = False,
+                                       .BackColor = Color.Transparent,
+                                       .Margin = nTitleMargin,
+                                       .Size = New Size With {.Height = iTitleHeight, .Width = 1}
+                                       }, 0, 0)
+                pnlTop.Controls.Add(lblTitle)
+                lblTitle.Anchor = AnchorStyles.Top Or AnchorStyles.Left
+                lblTitle.Location = New Point(nTitleMargin.Left, 0)
+                lblTitle.BringToFront()
+            End If
+        End If
         tblTopPanelRating = New TableLayoutPanel With {
             .AutoSize = True,
             .AutoSizeMode = AutoSizeMode.GrowAndShrink,
             .ColumnCount = 1,
-            .Dock = DockStyle.Fill,
+            .Dock = DockStyle.Right,
             .RowCount = 3
             }
-        'first column is empty and set to 100% as a spacer
-        tblTopPanelRating.ColumnStyles.Add(New ColumnStyle With {.SizeType = SizeType.Percent, .Width = 100})
+        'first column is an empty spacer. It used to be 100% wide (to right-align the ratings); now that the panel is docked
+        'to the right it must not take any width, or it stretches the panel and squeezes the title.
+        tblTopPanelRating.ColumnStyles.Add(New ColumnStyle With {.SizeType = SizeType.Absolute, .Width = 0})
         'first row is empty and set to 20 as a spacer
         tblTopPanelRating.RowStyles.Add(New RowStyle With {.Height = 20, .SizeType = SizeType.Absolute})
         'second row contains the images an is 40 px
@@ -9630,9 +9701,11 @@ Public Class frmMain
                                        }, i, 1)
             tblTopPanelRating.Controls.Add(New Label With {
                                        .Dock = DockStyle.Fill,
+                                       .Margin = New Padding With {.All = 0},
+                                       .Size = New Size With {.Height = 20, .Width = 80},
                                        .Font = TopPanelColors.Rating.Font,
                                        .ForeColor = TopPanelColors.Rating.ForeColor,
-                                       .Text = If(rating.Max = 100, String.Concat(rating.Value.ToString, "%"), String.Concat(rating.Value.ToString, " / ", rating.Max.ToString)),
+                                       .Text = FormatRatingValue(rating),
                                        .TextAlign = ContentAlignment.TopCenter
                                        }, i, 2)
             i += 1
@@ -9650,6 +9723,8 @@ Public Class frmMain
                                        }, i, 1)
             tblTopPanelRating.Controls.Add(New Label With {
                                        .Dock = DockStyle.Fill,
+                                       .Margin = New Padding With {.All = 0},
+                                       .Size = New Size With {.Height = 20, .Width = 80},
                                        .Font = TopPanelColors.Rating.Font,
                                        .ForeColor = TopPanelColors.Rating.ForeColor,
                                        .Text = userRating.ToString,
@@ -9670,6 +9745,8 @@ Public Class frmMain
                                        }, i, 1)
             tblTopPanelRating.Controls.Add(New Label With {
                                        .Dock = DockStyle.Fill,
+                                       .Margin = New Padding With {.All = 0},
+                                       .Size = New Size With {.Height = 20, .Width = 80},
                                        .Font = TopPanelColors.Rating.Font,
                                        .ForeColor = TopPanelColors.Rating.ForeColor,
                                        .Text = top250.ToString,
@@ -17026,6 +17103,9 @@ Public Class frmMain
             End If
 
         End With
+        'MainTab_SetTabs above rebuilds the tabs and selects the first one, so read the current tab again. Using the tab
+        'from before (none at startup) hid the "Scrape Movies" button right after starting Ember.
+        currMainTabTag = MainTab_GetCurrentTag()
         mnuScrapeMovies.Enabled = (dgvMovies.RowCount > 0 AndAlso currMainTabTag.ContentType = Enums.ContentType.Movie)
         mnuScrapeMovies.Visible = currMainTabTag.ContentType = Enums.ContentType.Movie
         mnuScrapeMovieSets.Enabled = (dgvMovieSets.RowCount > 0 AndAlso currMainTabTag.ContentType = Enums.ContentType.MovieSet)
