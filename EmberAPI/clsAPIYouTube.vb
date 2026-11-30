@@ -880,7 +880,8 @@ Namespace YouTube
             Try
                 Using pYtDlp As New Process()
                     pYtDlp.StartInfo.FileName = ExePath
-                    pYtDlp.StartInfo.Arguments = arguments
+                    'ignore any personal yt-dlp config (e.g. --write-thumbnail) so Ember gets exactly what it asked for
+                    pYtDlp.StartInfo.Arguments = String.Concat("--ignore-config ", arguments)
                     pYtDlp.StartInfo.UseShellExecute = False
                     pYtDlp.StartInfo.CreateNoWindow = True
                     pYtDlp.StartInfo.RedirectStandardOutput = True
