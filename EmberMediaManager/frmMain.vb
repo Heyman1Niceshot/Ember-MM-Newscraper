@@ -9619,6 +9619,22 @@ Public Class frmMain
         If pbPoster.Image IsNot Nothing Then pnlPoster.Visible = True
     End Sub
 
+    ''' <summary>
+    ''' Short rating text for the top panel: "6.6" for the usual 0-10 scale, "66%" for 0-100, "3.5 / 5" otherwise.
+    ''' Keeping it short keeps the rating columns narrow, so the title next to them has room.
+    ''' </summary>
+    Private Shared Function FormatRatingValue(ByVal rating As MediaContainers.RatingDetails) As String
+        Dim strValue As String = Math.Round(rating.Value, 1).ToString
+        Select Case rating.Max
+            Case 10
+                Return strValue
+            Case 100
+                Return String.Concat(strValue, "%")
+            Case Else
+                Return String.Concat(strValue, " / ", rating.Max.ToString)
+        End Select
+    End Function
+
     Private Sub FillScreenInfoWithRatings(ByVal ratings As List(Of MediaContainers.RatingDetails), ByVal userRating As Integer, Optional ByVal top250 As Integer = 0)
         For iControl = pnlTopPanelRating.Controls.Count - 1 To 0 Step -1
             pnlTopPanelRating.Controls.RemoveAt(iControl)
@@ -9668,7 +9684,7 @@ Public Class frmMain
                                        .Dock = DockStyle.Fill,
                                        .Font = TopPanelColors.Rating.Font,
                                        .ForeColor = TopPanelColors.Rating.ForeColor,
-                                       .Text = If(rating.Max = 100, String.Concat(Math.Round(rating.Value, 1).ToString, "%"), String.Concat(Math.Round(rating.Value, 1).ToString, " / ", rating.Max.ToString)),
+                                       .Text = FormatRatingValue(rating),
                                        .TextAlign = ContentAlignment.TopCenter
                                        }, i, 2)
             i += 1
