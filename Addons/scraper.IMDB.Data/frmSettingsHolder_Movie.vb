@@ -181,6 +181,24 @@ Public Class frmSettingsHolder_Movie
     Public Sub New()
         InitializeComponent()
         Setup()
+        SetUpEarliestReleaseDate()
+    End Sub
+
+    'Option: use the earliest (world premiere) release date instead of the release date of the user's country
+    Friend WithEvents chkEarliestReleaseDate As New CheckBox
+
+    Private Sub SetUpEarliestReleaseDate()
+        chkEarliestReleaseDate.AutoSize = True
+        chkEarliestReleaseDate.Anchor = AnchorStyles.Left
+        chkEarliestReleaseDate.Font = New Font("Segoe UI", 8.25!, FontStyle.Regular)
+        chkEarliestReleaseDate.Text = "Use earliest release date (premiere), not my country's"
+        chkEarliestReleaseDate.UseVisualStyleBackColor = True
+        tblScraperOpts.Controls.Add(chkEarliestReleaseDate, 1, 2)
+        tblScraperOpts.SetColumnSpan(chkEarliestReleaseDate, 2)
+    End Sub
+
+    Private Sub chkEarliestReleaseDate_CheckedChanged(sender As Object, e As EventArgs) Handles chkEarliestReleaseDate.CheckedChanged
+        RaiseEvent ModuleSettingsChanged()
     End Sub
 
     Sub orderChanged()

@@ -200,6 +200,45 @@ Public Class Scraper
         End Try
     End Function
 
+    'IMDb gives the release date of the visitor's country (e.g. a 2018 US release for a film that premiered in 2017).
+    'Returns the earliest full release date (yyyy-MM-dd) listed on the title's release info page, or Nothing.
+    Private Function GetEarliestReleaseDate(ByVal id As String) As String
+        Try
+            Dim htmldReleaseInfo = GetHtmlDocumentWithCookieHeader(strCookieHeaders, String.Concat("https://www.imdb.com/title/", id, "/releaseinfo/"))
+            If htmldReleaseInfo Is Nothing Then Return Nothing
+            Dim nodeNextData = htmldReleaseInfo.DocumentNode.SelectSingleNode("//script[@id='__NEXT_DATA__']")
+            If nodeNextData Is Nothing Then Return Nothing
+
+            Dim jRoot As Newtonsoft.Json.Linq.JToken = Newtonsoft.Json.Linq.JToken.Parse(nodeNextData.InnerHtml)
+            Dim jCategories As Newtonsoft.Json.Linq.JArray = TryCast(jRoot.SelectToken("props.pageProps.contentData.categories"), Newtonsoft.Json.Linq.JArray)
+            If jCategories Is Nothing Then Return Nothing
+
+            Dim strFormats As String() = {"MMMM d, yyyy", "MMM d, yyyy", "d MMMM yyyy", "d MMM yyyy", "yyyy-MM-dd"}
+            Dim dEarliest As Date = Date.MaxValue
+            For Each jCategory As Newtonsoft.Json.Linq.JToken In jCategories
+                If jCategory("id") Is Nothing OrElse Not jCategory("id").ToString = "releases" Then Continue For
+                Dim jItems As Newtonsoft.Json.Linq.JArray = TryCast(jCategory.SelectToken("section.items"), Newtonsoft.Json.Linq.JArray)
+                If jItems Is Nothing Then Continue For
+                For Each jItem As Newtonsoft.Json.Linq.JToken In jItems
+                    Dim jListContent As Newtonsoft.Json.Linq.JArray = TryCast(jItem("listContent"), Newtonsoft.Json.Linq.JArray)
+                    If jListContent Is Nothing Then Continue For
+                    For Each jContent As Newtonsoft.Json.Linq.JToken In jListContent
+                        Dim strText As String = If(jContent("text") Is Nothing, String.Empty, jContent("text").ToString.Trim)
+                        Dim dDate As Date
+                        If Date.TryParseExact(strText, strFormats, Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.None, dDate) AndAlso dDate < dEarliest Then
+                            dEarliest = dDate
+                        End If
+                    Next
+                Next
+            Next
+
+            If dEarliest < Date.MaxValue Then Return dEarliest.ToString("yyyy-MM-dd")
+        Catch ex As Exception
+            logger.Error(ex, String.Format("[IMDB] [GetEarliestReleaseDate] [ID:""{0}""]", id))
+        End Try
+        Return Nothing
+    End Function
+
     Public Function GetMovieInfo(ByVal id As String, ByVal getposter As Boolean, ByVal filteredoptions As Structures.ScrapeOptions) As MediaContainers.Movie
         If String.IsNullOrEmpty(id) Then Return Nothing
 
@@ -368,9 +407,25 @@ Public Class Scraper
 
                 'Premiered
                 If filteredoptions.bMainPremiered Then
-                    If json_IMBD_next_data.props.PageProps.MainColumnData.ReleaseDate IsNot Nothing Then
-                        nMovie.Premiered = json_IMBD_next_data.props.PageProps.MainColumnData.ReleaseDate.GetFullReleaseDate()
+                    Dim mainData = json_IMBD_next_data.props.PageProps.MainColumnData
+                    Dim strPremiered As String = Nothing
+                    If mainData.ReleaseDate IsNot Nothing Then
+                        strPremiered = mainData.ReleaseDate.GetFullReleaseDate()
                     End If
+                    'IMDb's release date is the one for the visitor's country. If it is later than the year IMDb
+                    'shows for the title (e.g. a 2018 US release of a 2017 film), use the earliest release date instead.
+                    If _SpecialSettings.EarliestReleaseDate AndAlso mainData.ReleaseYear IsNot Nothing AndAlso mainData.ReleaseYear.Year.HasValue AndAlso
+                        (String.IsNullOrEmpty(strPremiered) OrElse CInt(strPremiered.Substring(0, 4)) > mainData.ReleaseYear.Year.Value) Then
+                        Dim strEarliest As String = GetEarliestReleaseDate(id)
+                        If Not String.IsNullOrEmpty(strEarliest) Then
+                            strPremiered = strEarliest
+                        ElseIf Not String.IsNullOrEmpty(strPremiered) Then
+                            'no full earliest date found: keep at least the right year
+                            strPremiered = Nothing
+                            nMovie.Year = mainData.ReleaseYear.Year.Value.ToString
+                        End If
+                    End If
+                    If Not String.IsNullOrEmpty(strPremiered) Then nMovie.Premiered = strPremiered
                 End If
 
                 If bwIMDB.CancellationPending Then Return Nothing
