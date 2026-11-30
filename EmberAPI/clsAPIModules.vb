@@ -1023,7 +1023,8 @@ Public Class ModulesManager
                 logger.Trace(String.Format("[ModulesManager] [ScrapeData_Movie] [Done] {0}", DBElement.Filename))
             Else
                 logger.Trace(String.Format("[ModulesManager] [ScrapeData_Movie] [Done] [No Scraper Results] {0}", DBElement.Filename))
-                Return True 'TODO: need a new trigger
+                'no results is not a cancel: the caller skips this item (no IDs) and a batch scrape goes on with the next one
+                Return False
             End If
             Return ret.Cancelled
         Else

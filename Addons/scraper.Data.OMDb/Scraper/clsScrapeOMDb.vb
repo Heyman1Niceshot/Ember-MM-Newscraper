@@ -55,6 +55,8 @@ Public Class Scraper
             Try
                 _addonSettings = addonSettings
 
+                'release the previous client (CreateAPI runs again when the API key changes)
+                If _HttpClient IsNot Nothing Then _HttpClient.Dispose()
                 _HttpClient = New HttpClient
                 _Options = New OpenMovieDatabase.OpenMovieDatabaseOptions(addonSettings.APIKey)
                 _Client = New OpenMovieDatabase.OpenMovieDatabaseService(_HttpClient, _Options)
@@ -82,6 +84,13 @@ Public Class Scraper
         If ImdbId.ToLower.StartsWith("tt") Then
             'search movie/tvshow/episode by IMDB ID
             APIResult = Task.Run(Function() _Client.SearchMovieByImdbIdAsync(ImdbId))
+            'wait for the API call before reading the result; a failed call must not throw out of the scraper
+            Try
+                APIResult.Wait()
+            Catch ex As Exception
+                _Logger.Error(ex, String.Format("OMDb request failed for IMDb ID [{0}]", ImdbId))
+                Return Nothing
+            End Try
         Else
             _Logger.Error(String.Format("Can't scrape or movie/tvshow/epissode not found with IMDb ID [0]", ImdbId))
             Return Nothing
