@@ -336,7 +336,7 @@ Public Class MediaFiles
             Using fsTrailer As FileStream = File.OpenRead(filePath)
                 Dim memStream As New MemoryStream
                 memStream.SetLength(fsTrailer.Length)
-                fsTrailer.Read(memStream.GetBuffer, 0, CInt(Fix(fsTrailer.Length)))
+                fsTrailer.ReadExactly(memStream.GetBuffer, 0, CInt(Fix(fsTrailer.Length))) '.NET may return a file in several smaller reads
                 _MS.Write(memStream.GetBuffer, 0, CInt(Fix(fsTrailer.Length)))
                 _MS.Flush()
             End Using

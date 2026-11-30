@@ -33,13 +33,15 @@ We made a major effort in reviewing the core of Ember Media Manager, the scrapin
 
 
 ## Building
-The projects are SDK-style and target .NET Framework 4.8. Install the free [.NET SDK](https://dotnet.microsoft.com/download) (8 or newer, Visual Studio is optional) and run from the repository folder:
+The projects are SDK-style and target .NET 10 (Windows). Install the free [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (Visual Studio is optional) and run from the repository folder:
 
 ```
 dotnet build "Ember Media Manager.sln" -c Release -p:Platform=x64
 ```
 
-The ready-to-run program ends up in `EmberMM - Release - x64\` (use `-p:Platform=x86` for a 32-bit build). NuGet packages and the .NET Framework reference assemblies are downloaded automatically. Settings shared by all projects are in `Directory.Build.props`.
+The ready-to-run program ends up in `EmberMM - Release - x64\` (use `-p:Platform=x86` for a 32-bit build). NuGet packages are downloaded automatically. Settings shared by all projects are in `Directory.Build.props` and `Directory.Build.targets`.
+
+To run Ember, the PC needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (x64 or x86, matching the build).
 
 ## Contact
 Please use the forum as main contact point.

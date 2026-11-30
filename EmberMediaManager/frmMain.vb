@@ -7964,7 +7964,7 @@ Public Class frmMain
 
     Private Sub mnuMainDonatePatreon_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainDonatePatreon.Click
         If Master.isWindows Then
-            Process.Start("https://www.patreon.com/embermediamanager")
+            Process.Start(New ProcessStartInfo("https://www.patreon.com/embermediamanager") With {.UseShellExecute = True})
         Else
             Using Explorer As New Process
                 Explorer.StartInfo.FileName = "xdg-open"
@@ -7976,7 +7976,7 @@ Public Class frmMain
 
     Private Sub mnuMainDonatePayPal_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainDonatePayPal.Click
         If Master.isWindows Then
-            Process.Start("https://www.paypal.com/cgi-bin/webscr?cmd=_donations&business=VWVJCUV3KAUX2&lc=CH&item_name=Ember%20Media%20Manager&currency_code=CHF&bn=PP%2dDonationsBF%3abtn_donateCC_LG%2egif%3aNonHosted")
+            Process.Start(New ProcessStartInfo("https://www.paypal.com/cgi-bin/webscr?cmd=_donations&business=VWVJCUV3KAUX2&lc=CH&item_name=Ember%20Media%20Manager&currency_code=CHF&bn=PP%2dDonationsBF%3abtn_donateCC_LG%2egif%3aNonHosted") With {.UseShellExecute = True})
         Else
             Using Explorer As New Process
                 Explorer.StartInfo.FileName = "xdg-open"

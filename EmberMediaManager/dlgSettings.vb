@@ -7322,7 +7322,7 @@ Public Class dlgSettings
 
     Private Sub btnGeneralDigitGrpSymbolSettings_Click(sender As Object, e As EventArgs) Handles btnGeneralDigitGrpSymbolSettings.Click
         Try
-            Process.Start("INTL.CPL")
+            Process.Start(New ProcessStartInfo("INTL.CPL") With {.UseShellExecute = True})
         Catch ex As Exception
             logger.Error(ex, New StackFrame().GetMethod().Name)
         End Try
@@ -7619,7 +7619,7 @@ Public Class dlgSettings
 
     Private Sub pbMSAAInfo_Click(sender As Object, e As EventArgs) Handles pbMSAAInfo.Click
         If Master.isWindows Then
-            Process.Start("http://forum.xbmc.org/showthread.php?tid=153502")
+            Process.Start(New ProcessStartInfo("http://forum.xbmc.org/showthread.php?tid=153502") With {.UseShellExecute = True})
         Else
             Using Explorer As New Process
                 Explorer.StartInfo.FileName = "xdg-open"
@@ -7639,7 +7639,7 @@ Public Class dlgSettings
 
     Private Sub pbMovieSourcesADInfo_Click(sender As Object, e As EventArgs) Handles pbMovieSourcesADInfo.Click
         If Master.isWindows Then
-            Process.Start("http://kodi.wiki/view/Add-on:Artwork_Downloader")
+            Process.Start(New ProcessStartInfo("http://kodi.wiki/view/Add-on:Artwork_Downloader") With {.UseShellExecute = True})
         Else
             Using Explorer As New Process
                 Explorer.StartInfo.FileName = "xdg-open"
@@ -7651,7 +7651,7 @@ Public Class dlgSettings
 
     Private Sub pbMovieSourcesTvTunesInfo_Click(sender As Object, e As EventArgs) Handles pbMovieSourcesTvTunesInfo.Click
         If Master.isWindows Then
-            Process.Start("http://kodi.wiki/view/Add-on:TvTunes")
+            Process.Start(New ProcessStartInfo("http://kodi.wiki/view/Add-on:TvTunes") With {.UseShellExecute = True})
         Else
             Using Explorer As New Process
                 Explorer.StartInfo.FileName = "xdg-open"
@@ -7679,7 +7679,7 @@ Public Class dlgSettings
 
     Private Sub pbTVSourcesADInfo_Click(sender As Object, e As EventArgs) Handles pbTVSourcesADInfo.Click
         If Master.isWindows Then
-            Process.Start("http://kodi.wiki/view/Add-on:Artwork_Downloader#Filenaming")
+            Process.Start(New ProcessStartInfo("http://kodi.wiki/view/Add-on:Artwork_Downloader#Filenaming") With {.UseShellExecute = True})
         Else
             Using Explorer As New Process
                 Explorer.StartInfo.FileName = "xdg-open"
@@ -7699,7 +7699,7 @@ Public Class dlgSettings
 
     Private Sub pbTVSourcesTvTunesInfo_Click(sender As Object, e As EventArgs) Handles pbTVSourcesTvTunesInfo.Click
         If Master.isWindows Then
-            Process.Start("http://kodi.wiki/view/Add-on:TvTunes")
+            Process.Start(New ProcessStartInfo("http://kodi.wiki/view/Add-on:TvTunes") With {.UseShellExecute = True})
         Else
             Using Explorer As New Process
                 Explorer.StartInfo.FileName = "xdg-open"

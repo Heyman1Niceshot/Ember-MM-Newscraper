@@ -1413,7 +1413,7 @@ Public Class dlgEdit_TVShow
             End If
 
             If Not String.IsNullOrEmpty(tPath) Then
-                Process.Start(tPath)
+                Process.Start(New ProcessStartInfo(tPath) With {.UseShellExecute = True})
             End If
         Catch
             MessageBox.Show(Master.eLang.GetString(1078, "The theme could not be played. This could due be you don't have the proper player to play the theme type."), Master.eLang.GetString(1079, "Error Playing Theme"), MessageBoxButtons.OK, MessageBoxIcon.Warning)

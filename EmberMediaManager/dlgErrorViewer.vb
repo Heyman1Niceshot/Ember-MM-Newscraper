@@ -125,7 +125,7 @@ Public Class dlgErrorViewer
 
     Private Sub llblURL_LinkClicked(ByVal sender As Object, ByVal e As LinkLabelLinkClickedEventArgs) Handles llblURL.LinkClicked
         If Master.isWindows Then
-            Process.Start("http://bugs.embermediamanager.org/thebuggenie/embermediamanager/issues/open")
+            Process.Start(New ProcessStartInfo("http://bugs.embermediamanager.org/thebuggenie/embermediamanager/issues/open") With {.UseShellExecute = True})
         Else
             Using Explorer As New Process
                 Explorer.StartInfo.FileName = "xdg-open"

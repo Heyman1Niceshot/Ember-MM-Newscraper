@@ -285,7 +285,7 @@ Public Class Images
                 Using fsImage As FileStream = File.OpenRead(strPath)
                     Dim memStream As New MemoryStream
                     memStream.SetLength(fsImage.Length)
-                    fsImage.Read(memStream.GetBuffer, 0, CInt(Fix(fsImage.Length)))
+                    fsImage.ReadExactly(memStream.GetBuffer, 0, CInt(Fix(fsImage.Length))) '.NET may return a file in several smaller reads
                     _ms.Write(memStream.GetBuffer, 0, CInt(Fix(fsImage.Length)))
                     _ms.Flush()
                     If _ms.Length > 0 Then

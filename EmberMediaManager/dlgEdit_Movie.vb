@@ -2012,7 +2012,7 @@ Public Class dlgEdit_Movie
             End If
 
             If Not String.IsNullOrEmpty(tPath) Then
-                Process.Start(tPath)
+                Process.Start(New ProcessStartInfo(tPath) With {.UseShellExecute = True})
             End If
         Catch
             MessageBox.Show(Master.eLang.GetString(1078, "The theme could not be played. This could due be you don't have the proper player to play the theme type."), Master.eLang.GetString(1079, "Error Playing Theme"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
@@ -2083,7 +2083,7 @@ Public Class dlgEdit_Movie
             End If
 
             If Not String.IsNullOrEmpty(tPath) Then
-                Process.Start(tPath)
+                Process.Start(New ProcessStartInfo(tPath) With {.UseShellExecute = True})
             End If
         Catch
             MessageBox.Show(Master.eLang.GetString(270, "The trailer could not be played. This could be due to an invalid URI or you do not have the proper player to play the trailer type."), Master.eLang.GetString(271, "Error Playing Trailer"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
@@ -2121,7 +2121,7 @@ Public Class dlgEdit_Movie
                 If Regex.IsMatch(tPath, "plugin:\/\/plugin\.video\.youtube\/\?action=play_video&videoid=") Then
                     tPath = tPath.Replace("plugin://plugin.video.youtube/?action=play_video&videoid=", "http://www.youtube.com/watch?v=")
                 End If
-                Process.Start(tPath)
+                Process.Start(New ProcessStartInfo(tPath) With {.UseShellExecute = True})
             End If
         Catch
             MessageBox.Show(Master.eLang.GetString(270, "The trailer could not be played. This could be due to an invalid URI or you do not have the proper player to play the trailer type."), Master.eLang.GetString(271, "Error Playing Trailer"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
