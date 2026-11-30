@@ -37,7 +37,7 @@ Public Class TVDB_Data
     Private _Name As String = "TVDB_Data"
     Private _ScraperEnabled As Boolean = False
     Private _setup As frmSettingsHolder
-    Private strPrivateAPIKey As String = String.Empty
+    Private Shared _KeyWarningShown As Boolean = False
 
 #End Region 'Fields
 
@@ -100,7 +100,8 @@ Public Class TVDB_Data
         _setup = New frmSettingsHolder
         LoadSettings()
         _setup.chkEnabled.Checked = _ScraperEnabled
-        _setup.txtApiKey.Text = strPrivateAPIKey
+        _setup.txtApiKey.Text = _SpecialSettings.APIKey
+        _setup.txtPin.Text = _SpecialSettings.PIN
         _setup.chkFallBackEng.Checked = _SpecialSettings.FallBackEng
         _setup.chkScraperEpisodeActors.Checked = ConfigScrapeOptions.bEpisodeActors
         _setup.chkScraperEpisodeAired.Checked = ConfigScrapeOptions.bEpisodeAired
@@ -121,12 +122,6 @@ Public Class TVDB_Data
         _setup.chkScraperShowStatus.Checked = ConfigScrapeOptions.bMainStatus
         _setup.chkScraperShowStudios.Checked = ConfigScrapeOptions.bMainStudios
         _setup.chkScraperShowTitle.Checked = ConfigScrapeOptions.bMainTitle
-
-        If Not String.IsNullOrEmpty(strPrivateAPIKey) Then
-            _setup.btnUnlockAPI.Text = Master.eLang.GetString(443, "Use embedded API Key")
-            _setup.lblEMMAPI.Visible = False
-            _setup.txtApiKey.Enabled = True
-        End If
 
         _setup.orderChanged()
 
@@ -166,8 +161,9 @@ Public Class TVDB_Data
         ConfigScrapeOptions.bMainStudios = AdvancedSettings.GetBooleanSetting("DoStudio", True, , Enums.ContentType.TVShow)
         ConfigScrapeOptions.bMainTitle = AdvancedSettings.GetBooleanSetting("DoTitle", True, , Enums.ContentType.TVShow)
 
-        strPrivateAPIKey = AdvancedSettings.GetSetting("APIKey", "")
-        _SpecialSettings.APIKey = If(String.IsNullOrEmpty(strPrivateAPIKey), "353783CE455412FD", strPrivateAPIKey)
+        'TheTVDB API v4: every user needs an own key (the old embedded v1 key does not work anymore)
+        _SpecialSettings.APIKey = AdvancedSettings.GetSetting("APIKey", "").Trim
+        _SpecialSettings.PIN = AdvancedSettings.GetSetting("PIN", "").Trim
         _SpecialSettings.FallBackEng = AdvancedSettings.GetBooleanSetting("FallBackEn", False, , Enums.ContentType.TV)
         ConfigScrapeModifiers.DoSearch = True
         ConfigScrapeModifiers.EpisodeMeta = True
@@ -196,7 +192,8 @@ Public Class TVDB_Data
             settings.SetBooleanSetting("DoStudio", ConfigScrapeOptions.bMainStudios, , , Enums.ContentType.TVShow)
             settings.SetBooleanSetting("DoTitle", ConfigScrapeOptions.bMainTitle, , , Enums.ContentType.TVShow)
             settings.SetBooleanSetting("FallBackEn", _SpecialSettings.FallBackEng, , , Enums.ContentType.TV)
-            settings.SetSetting("APIKey", _setup.txtApiKey.Text)
+            settings.SetSetting("APIKey", _setup.txtApiKey.Text.Trim)
+            settings.SetSetting("PIN", _setup.txtPin.Text.Trim)
         End Using
     End Sub
 
@@ -242,8 +239,11 @@ Public Class TVDB_Data
 
         Dim Settings As New SpecialSettings
         Settings.APIKey = _SpecialSettings.APIKey
+        Settings.PIN = _SpecialSettings.PIN
         Settings.FallBackEng = _SpecialSettings.FallBackEng
         Settings.Language = oDBTV.Language_Main
+
+        If Not CheckApiKey(Settings) Then Return New Interfaces.ModuleResult_Data_TVShow With {.Result = Nothing}
 
         Dim nTVShow As MediaContainers.TVShow = Nothing
         Dim _scraper As New TVDBs.Scraper(Settings)
@@ -299,6 +299,7 @@ Public Class TVDB_Data
             End If
         End If
 
+        If nTVShow Is Nothing Then CheckLoginError()
         logger.Trace("[TVDB_Data] [Scraper_TV] [Done]")
         Return New Interfaces.ModuleResult_Data_TVShow With {.Result = nTVShow}
     End Function
@@ -310,10 +311,13 @@ Public Class TVDB_Data
 
         Dim Settings As New SpecialSettings
         Settings.APIKey = _SpecialSettings.APIKey
+        Settings.PIN = _SpecialSettings.PIN
         Settings.FallBackEng = _SpecialSettings.FallBackEng
         Settings.Language = oDBTVEpisode.Language_Main
 
-        Dim nTVEpisode As New MediaContainers.EpisodeDetails
+        If Not CheckApiKey(Settings) Then Return New Interfaces.ModuleResult_Data_TVEpisode With {.Result = Nothing}
+
+        Dim nTVEpisode As MediaContainers.EpisodeDetails = Nothing
         Dim _scraper As New TVDBs.Scraper(Settings)
         Dim FilteredOptions As Structures.ScrapeOptions = Functions.ScrapeOptionsAndAlso(ScrapeOptions, ConfigScrapeOptions)
 
@@ -336,6 +340,33 @@ Public Class TVDB_Data
         Return New Interfaces.ModuleResult_Data_TVSeason With {.Result = Nothing}
     End Function
 
+    'Checks that an API key is entered. If not, tells the user once per session how to get one.
+    Private Function CheckApiKey(ByVal Settings As SpecialSettings) As Boolean
+        If String.IsNullOrEmpty(Settings.APIKey) Then
+            logger.Warn("[TVDB_Data] No TheTVDB API key entered, TVDB scraper skipped")
+            ShowKeyWarning("The TVDB scraper needs your own free TheTVDB API key, but no key is entered yet.")
+            Return False
+        End If
+        Return True
+    End Function
+
+    'Tells the user once if TheTVDB refused the key or PIN
+    Private Sub CheckLoginError()
+        If Not String.IsNullOrEmpty(TVDBv4.Client.LastLoginError) Then
+            ShowKeyWarning(TVDBv4.Client.LastLoginError)
+        End If
+    End Sub
+
+    Friend Shared Sub ShowKeyWarning(ByVal strReason As String)
+        If _KeyWarningShown Then Return
+        _KeyWarningShown = True
+        MessageBox.Show(String.Concat(strReason, Environment.NewLine, Environment.NewLine,
+                                      "To fix it, open Settings > TV Shows > Scrapers - Data > TVDB and follow the steps shown there.", Environment.NewLine,
+                                      "Or enable the TVmaze scraper instead, which needs no key.", Environment.NewLine, Environment.NewLine,
+                                      TVDBv4.Client.KeyHelpText, Environment.NewLine, TVDBv4.Client.KeyHelpURL),
+                        "TVDB API key needed", MessageBoxButtons.OK, MessageBoxIcon.Information)
+    End Sub
+
     Public Sub ScraperOrderChanged() Implements Interfaces.ScraperModule_Data_TV.ScraperOrderChanged
         _setup.orderChanged()
     End Sub
@@ -351,6 +382,7 @@ Public Class TVDB_Data
         Dim APIKey As String
         Dim FallBackEng As Boolean
         Dim Language As String
+        Dim PIN As String
 
 #End Region 'Fields
 

@@ -127,12 +127,6 @@ Public Class TVDB_Image
         _setup.chkScrapeShowPoster.Checked = ConfigModifier.MainPoster
         _setup.txtApiKey.Text = strPrivateAPIKey
 
-        If Not String.IsNullOrEmpty(strPrivateAPIKey) Then
-            _setup.btnUnlockAPI.Text = Master.eLang.GetString(443, "Use embedded API Key")
-            _setup.lblEMMAPI.Visible = False
-            _setup.txtApiKey.Enabled = True
-        End If
-
         _setup.orderChanged()
 
         Spanel.Name = String.Concat(Me._Name, "Scraper")
@@ -161,7 +155,13 @@ Public Class TVDB_Image
         ConfigModifier.MainFanart = ConfigModifier.MainPoster
 
         strPrivateAPIKey = AdvancedSettings.GetSetting("ApiKey", "")
-        _SpecialSettings.ApiKey = If(String.IsNullOrEmpty(strPrivateAPIKey), "353783CE455412FD", strPrivateAPIKey)
+        'TheTVDB API v4: use the key and PIN entered in the TVDB data scraper settings (the old embedded v1 key does not work anymore)
+        _SpecialSettings.ApiKey = AdvancedSettings.GetSetting("APIKey", "", "scraper.Data.TVDB").Trim
+        _SpecialSettings.PIN = AdvancedSettings.GetSetting("PIN", "", "scraper.Data.TVDB").Trim
+        If String.IsNullOrEmpty(_SpecialSettings.ApiKey) Then
+            _SpecialSettings.ApiKey = strPrivateAPIKey.Trim
+            _SpecialSettings.PIN = String.Empty
+        End If
     End Sub
 
     Sub SaveSettings()
@@ -200,6 +200,10 @@ Public Class TVDB_Image
 
         LoadSettings()
         Dim _scraper As New Scraper(_SpecialSettings)
+        If Not _scraper.HasApiKey Then
+            logger.Warn("[TVDB_Image] [Scraper] [Abort] No TheTVDB API key entered (Settings > TV Shows > Scrapers - Data > TVDB)")
+            Return New Interfaces.ModuleResult With {.breakChain = False}
+        End If
 
         Dim FilteredModifiers As Structures.ScrapeModifiers = Functions.ScrapeModifiersAndAlso(ScrapeModifiers, ConfigModifier)
 
@@ -245,6 +249,7 @@ Public Class TVDB_Image
 #Region "Fields"
 
         Dim ApiKey As String
+        Dim PIN As String
 
 #End Region 'Fields
 

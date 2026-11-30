@@ -47,6 +47,33 @@ Public Class frmSettingsHolder
     Public Sub New()
         InitializeComponent()
         Me.SetUp()
+        SetUpApiKey()
+    End Sub
+
+    'TheTVDB API v4: the image scraper uses the key and PIN from the TVDB data scraper settings
+    Private Sub SetUpApiKey()
+        For Each cControl As Control In New Control() {lblAPIKey, txtApiKey, btnUnlockAPI, lblEMMAPI, pbApiKeyInfo}
+            tblScraperOpts.Controls.Remove(cControl)
+            cControl.Visible = False
+        Next
+        Dim lblNote As New Label With {
+            .AutoSize = True,
+            .MaximumSize = New Size(410, 0),
+            .Font = New Font("Segoe UI", 8.25!, FontStyle.Regular),
+            .Text = String.Concat("This scraper needs your own free TheTVDB API key.", Environment.NewLine,
+                                  "It uses the API key and PIN you enter under Settings > TV Shows > Scrapers - Data > TVDB, where the steps to get a key are shown.")
+        }
+        Dim lnkHelp As New LinkLabel With {
+            .AutoSize = True,
+            .Font = New Font("Segoe UI", 8.25!, FontStyle.Regular),
+            .Text = TVDBv4.Client.KeyHelpURL
+        }
+        AddHandler lnkHelp.LinkClicked, Sub(sender As Object, e As LinkLabelLinkClickedEventArgs) Functions.Launch(TVDBv4.Client.KeyHelpURL)
+        tblScraperOpts.Controls.Add(lblNote, 0, 0)
+        tblScraperOpts.SetColumnSpan(lblNote, 4)
+        tblScraperOpts.Controls.Add(lnkHelp, 0, 1)
+        tblScraperOpts.SetColumnSpan(lnkHelp, 4)
+        tblScraperOpts.RowStyles(0) = New RowStyle(SizeType.AutoSize)
     End Sub
 
     Private Sub btnDown_Click(ByVal sender As System.Object, ByVal e As System.EventArgs) Handles btnDown.Click

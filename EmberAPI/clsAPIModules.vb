@@ -634,7 +634,7 @@ Public Class ModulesManager
                 SetScraperEnable_Image_MovieSet("scraper.Image.TMDB", True)
             End If
             If Not DataScraperAnyEnabled_TV AndAlso Not DataScraperFound_TV Then
-                SetScraperEnable_Data_TV("scraper.Data.TVDB", True)
+                SetScraperEnable_Data_TV("scraper.Data.TVmaze", True)
             End If
             If Not ImageScraperAnyEnabled_TV AndAlso Not ImageScraperFound_TV Then
                 SetScraperEnable_Image_TV("scraper.Image.FanartTV", True)

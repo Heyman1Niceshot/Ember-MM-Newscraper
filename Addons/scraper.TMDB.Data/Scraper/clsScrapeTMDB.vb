@@ -756,9 +756,90 @@ Public Class Scraper
             End If
         End If
 
+        'DVD order
+        SetDVDOrder(showId, nTVEpisode)
+
         _Fallback_TVEpisode = Nothing
         Return nTVEpisode
     End Function
+
+    'DVD order from TMDB "episode groups" (type DVD). Cached per show: "season|episode" (aired) -> {DVD season, DVD episode}
+    Private Shared ReadOnly _DVDOrderLock As New Object
+    Private Shared ReadOnly _DVDOrderCache As New Dictionary(Of Integer, Dictionary(Of String, Integer()))
+
+    'Returns the DVD order of a show, or Nothing if TMDB has no DVD episode group for it
+    Public Function GetDVDOrder(ByVal showId As Integer) As Dictionary(Of String, Integer())
+        SyncLock _DVDOrderLock
+            If _DVDOrderCache.ContainsKey(showId) Then Return _DVDOrderCache(showId)
+        End SyncLock
+
+        Dim dicOrder As Dictionary(Of String, Integer()) = Nothing
+        Try
+            Dim showResult As TMDbLib.Objects.TvShows.TvShow = Task.Run(Function() _client.GetTvShowAsync(showId, TMDbLib.Objects.TvShows.TvShowMethods.EpisodeGroups)).Result
+            If showResult IsNot Nothing AndAlso showResult.EpisodeGroups IsNot Nothing AndAlso showResult.EpisodeGroups.Results IsNot Nothing Then
+                Dim dvdGroup As TMDbLib.Objects.TvShows.TvGroupCollection = showResult.EpisodeGroups.Results.Where(Function(f) f.Type = TMDbLib.Objects.TvShows.TvGroupType.DVD).OrderByDescending(Function(f) f.EpisodeCount).FirstOrDefault
+                If dvdGroup IsNot Nothing Then
+                    Dim strGroupId As String = dvdGroup.Id
+                    Dim groupResult As TMDbLib.Objects.TvShows.TvGroupCollection = Task.Run(Function() _client.GetTvEpisodeGroupsAsync(strGroupId, Nothing, Threading.CancellationToken.None)).Result
+                    If groupResult IsNot Nothing AndAlso groupResult.Groups IsNot Nothing AndAlso groupResult.Groups.Count > 0 Then
+                        dicOrder = New Dictionary(Of String, Integer())
+                        'groups are the DVD seasons: a "Specials" group is season 0, otherwise numbering starts at 1
+                        Dim bHasSpecials As Boolean = groupResult.Groups.Any(Function(g) g.Name IsNot Nothing AndAlso g.Name.IndexOf("special", StringComparison.OrdinalIgnoreCase) >= 0)
+                        Dim iMinOrder As Integer = groupResult.Groups.Min(Function(g) g.Order)
+                        For Each aGroup As TMDbLib.Objects.TvShows.TvGroup In groupResult.Groups
+                            If aGroup.Episodes Is Nothing Then Continue For
+                            Dim iSeason As Integer = If(bHasSpecials, aGroup.Order - iMinOrder, aGroup.Order - iMinOrder + 1)
+                            For Each aEpisode As TMDbLib.Objects.TvShows.TvGroupEpisode In aGroup.Episodes
+                                Dim strKey As String = String.Concat(aEpisode.SeasonNumber, "|", aEpisode.EpisodeNumber)
+                                If Not dicOrder.ContainsKey(strKey) Then dicOrder.Add(strKey, New Integer() {iSeason, aEpisode.Order + 1})
+                            Next
+                        Next
+                        If dicOrder.Count = 0 Then dicOrder = Nothing
+                    End If
+                End If
+            End If
+        Catch ex As Exception
+            _Logger.Error(ex, String.Format("[TMDB] Can't load the DVD order for tmdbID={0}", showId))
+            dicOrder = Nothing
+        End Try
+
+        SyncLock _DVDOrderLock
+            _DVDOrderCache(showId) = dicOrder
+        End SyncLock
+        Return dicOrder
+    End Function
+
+    'Converts a DVD season/episode number to the aired (TMDB default) numbers. Returns {season, episode}.
+    Public Function GetAiredByDVD(ByVal showId As Integer, ByVal dvdSeason As Integer, ByVal dvdEpisode As Integer) As Integer()
+        Dim dicOrder As Dictionary(Of String, Integer()) = GetDVDOrder(showId)
+        If dicOrder IsNot Nothing Then
+            For Each kvp As KeyValuePair(Of String, Integer()) In dicOrder
+                If kvp.Value(0) = dvdSeason AndAlso kvp.Value(1) = dvdEpisode Then
+                    Dim arrParts As String() = kvp.Key.Split("|"c)
+                    Return New Integer() {CInt(arrParts(0)), CInt(arrParts(1))}
+                End If
+            Next
+            Return Nothing
+        End If
+        'no DVD order on TMDB: aired order is used
+        Return New Integer() {dvdSeason, dvdEpisode}
+    End Function
+
+    Private Sub SetDVDOrder(ByVal showId As Integer, ByRef nTVEpisode As MediaContainers.EpisodeDetails)
+        If nTVEpisode.Season < 0 OrElse nTVEpisode.Episode < 0 Then Return
+        Dim dicOrder As Dictionary(Of String, Integer()) = GetDVDOrder(showId)
+        If dicOrder Is Nothing Then
+            'no DVD order on TMDB: use the aired order (same as DVD order for most shows)
+            nTVEpisode.SeasonDVD = nTVEpisode.Season
+            nTVEpisode.EpisodeDVD = nTVEpisode.Episode
+        Else
+            Dim arrDVD As Integer() = Nothing
+            If dicOrder.TryGetValue(String.Concat(nTVEpisode.Season, "|", nTVEpisode.Episode), arrDVD) Then
+                nTVEpisode.SeasonDVD = arrDVD(0)
+                nTVEpisode.EpisodeDVD = arrDVD(1)
+            End If
+        End If
+    End Sub
 
     Public Sub GetInfo_TVSeason(ByRef tvShow As MediaContainers.TVShow, ByVal showId As Integer, ByVal seasonNumber As Integer, ByRef scrapeModifiers As Structures.ScrapeModifiers, ByRef filteredOptions As Structures.ScrapeOptions)
         _Fallback_TVSeason = Nothing
