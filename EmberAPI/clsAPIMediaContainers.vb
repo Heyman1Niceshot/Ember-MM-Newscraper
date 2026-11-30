@@ -2584,6 +2584,24 @@ Namespace MediaContainers
 
     End Class
 
+    ''' <summary>
+    ''' Season number and text, used for Kodi's &lt;namedseason&gt; and &lt;seasonplot&gt; tags in tvshow.nfo
+    ''' </summary>
+    <Serializable()>
+    Public Class SeasonText
+
+#Region "Properties"
+
+        <XmlAttribute("number")>
+        Public Property Number() As Integer = -1
+
+        <XmlText()>
+        Public Property [Text]() As String = String.Empty
+
+#End Region 'Properties
+
+    End Class
+
     <Serializable()>
     Public Class Thumb
 
@@ -3023,6 +3041,34 @@ Namespace MediaContainers
         Public ReadOnly Property SeasonsSpecified() As Boolean
             Get
                 Return Seasons.Seasons.Count > 0
+            End Get
+        End Property
+
+        ''' <summary>
+        ''' Kodi season names: &lt;namedseason number="1"&gt;Title&lt;/namedseason&gt;
+        ''' Filled from Seasons when the NFO is saved, read back into Seasons when the NFO is loaded
+        ''' </summary>
+        <XmlElement("namedseason")>
+        Public Property NamedSeasons() As New List(Of SeasonText)
+
+        <XmlIgnore()>
+        Public ReadOnly Property NamedSeasonsSpecified() As Boolean
+            Get
+                Return NamedSeasons.Count > 0
+            End Get
+        End Property
+
+        ''' <summary>
+        ''' Kodi v22+ season plots: &lt;seasonplot number="1"&gt;Plot&lt;/seasonplot&gt;
+        ''' Filled from Seasons when the NFO is saved, read back into Seasons when the NFO is loaded
+        ''' </summary>
+        <XmlElement("seasonplot")>
+        Public Property SeasonPlots() As New List(Of SeasonText)
+
+        <XmlIgnore()>
+        Public ReadOnly Property SeasonPlotsSpecified() As Boolean
+            Get
+                Return SeasonPlots.Count > 0
             End Get
         End Property
 

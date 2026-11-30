@@ -141,7 +141,12 @@ Public Class dlgTagManager
             If lstFilteredMovies.Count > 0 Then
                 '  If Me.dtMovies.Rows.Count > 0 Then
                 With Me
-                    .bsMovies.DataSource = .lstFilteredMovies
+                    'The grid needs a "ListTitle" and an "ID" column. DBElement has no ListTitle property, so binding the
+                    'DBElement list directly made Columns("ListTitle") Nothing and the Tag Manager crashed on opening.
+                    .bsMovies.DataSource = .lstFilteredMovies.Select(Function(f) New MovieListItem With {
+                                                                         .ID = f.ID,
+                                                                         .ListTitle = If(f.Movie IsNot Nothing, StringUtils.SortTokens(f.Movie.Title), Path.GetFileName(f.Filename))
+                                                                         }).ToList
                     .dgvMovies.DataSource = .bsMovies
                     For i As Integer = 0 To .dgvMovies.Columns.Count - 1
                         .dgvMovies.Columns(i).Visible = False
@@ -591,6 +596,14 @@ Public Class dlgTagManager
 End Class
 
 #Region "Nested Types"
+
+''' <summary>
+''' One row of the movie grid
+''' </summary>
+Friend Class MovieListItem
+    Public Property ID As Long
+    Public Property ListTitle As String
+End Class
 
 Friend Class SyncTag
     Implements IComparable(Of SyncTag)
