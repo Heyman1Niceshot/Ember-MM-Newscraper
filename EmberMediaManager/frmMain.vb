@@ -9639,8 +9639,9 @@ Public Class frmMain
             .Dock = DockStyle.Right,
             .RowCount = 3
             }
-        'first column is empty and set to 100% as a spacer
-        tblTopPanelRating.ColumnStyles.Add(New ColumnStyle With {.SizeType = SizeType.Percent, .Width = 100})
+        'first column is an empty spacer. It used to be 100% wide (to right-align the ratings); now that the panel is docked
+        'to the right it must not take any width, or it stretches the panel and squeezes the title.
+        tblTopPanelRating.ColumnStyles.Add(New ColumnStyle With {.SizeType = SizeType.Absolute, .Width = 0})
         'first row is empty and set to 20 as a spacer
         tblTopPanelRating.RowStyles.Add(New RowStyle With {.Height = 20, .SizeType = SizeType.Absolute})
         'second row contains the images an is 40 px
