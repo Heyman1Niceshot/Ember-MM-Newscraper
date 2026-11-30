@@ -9623,11 +9623,20 @@ Public Class frmMain
         For iControl = pnlTopPanelRating.Controls.Count - 1 To 0 Step -1
             pnlTopPanelRating.Controls.RemoveAt(iControl)
         Next
+        'The ratings panel used to fill the space between the title and the info icons, so with 3 or more ratings (or a
+        'long title / narrow window) the leftmost rating was cut off. Dock it to the right with its full width and let the
+        'title area take what is left instead (the title gets clipped rather than a rating).
+        If Not pnlTopPanelRating.Dock = DockStyle.Right Then
+            pnlTopPanelRating.Dock = DockStyle.Right
+            pnlTopPanelRating.AutoSizeMode = AutoSizeMode.GrowAndShrink
+            tblHeader.Dock = DockStyle.Fill
+            tblHeader.BringToFront() 'docked last, so it only gets the remaining space
+        End If
         tblTopPanelRating = New TableLayoutPanel With {
             .AutoSize = True,
             .AutoSizeMode = AutoSizeMode.GrowAndShrink,
             .ColumnCount = 1,
-            .Dock = DockStyle.Fill,
+            .Dock = DockStyle.Right,
             .RowCount = 3
             }
         'first column is empty and set to 100% as a spacer
