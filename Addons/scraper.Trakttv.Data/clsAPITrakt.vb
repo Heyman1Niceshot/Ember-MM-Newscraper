@@ -86,7 +86,25 @@ Public Class clsAPITrakt
         Return Await Task.Run(Function() ApplyTokens(If(TraktAuth.ForceRefresh(), TraktAuth.GetTokens(False))))
     End Function
 
+    ''' <summary>
+    ''' Trakt's firewall (Cloudflare) blocks requests without a User-Agent with 403 "Forbidden - invalid API key or
+    ''' unapproved app". TraktApiSharp 0.11 sends none, but uses its internal static TraktConfiguration.HTTP_CLIENT
+    ''' when it is set, so give it a shared HttpClient with a User-Agent.
+    ''' </summary>
+    Private Shared Sub EnsureUserAgent()
+        Try
+            Dim fHttpClient = GetType(TraktClient).Assembly.GetType("TraktApiSharp.Core.TraktConfiguration").GetField("HTTP_CLIENT", Reflection.BindingFlags.NonPublic Or Reflection.BindingFlags.Public Or Reflection.BindingFlags.Static)
+            If fHttpClient Is Nothing OrElse fHttpClient.GetValue(Nothing) IsNot Nothing Then Return
+            Dim nHttpClient As New Net.Http.HttpClient
+            nHttpClient.DefaultRequestHeaders.UserAgent.ParseAdd(String.Concat("EmberMediaManager/", Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString))
+            fHttpClient.SetValue(Nothing, nHttpClient)
+        Catch ex As Exception
+            logger.Error(ex, "[APITrakt] [EnsureUserAgent]")
+        End Try
+    End Sub
+
     Private Function ApplyTokens(ByVal tTokens As TraktAuth.Tokens) As Boolean
+        EnsureUserAgent()
         'No Client Secret is needed with the device sign-in, TraktApiSharp only wants a non-empty value
         _client = New TraktClient(TraktAuth.ClientId, "unused")
         If tTokens Is Nothing Then Return False
