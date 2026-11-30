@@ -20,6 +20,7 @@
 
 ' This file is shared by scraper.Data.TVDB and scraper.Image.TVDB (linked into both projects).
 
+Imports Microsoft.VisualBasic
 Imports NLog
 Imports Newtonsoft.Json
 Imports Newtonsoft.Json.Linq
