@@ -79,6 +79,8 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" PrivateAssets="all" />
     <PackageReference Include="NLog" Version="6.1.2" PrivateAssets="all" />
     <PackageReference Include="System.Data.SQLite.Core" Version="1.0.119.0" PrivateAssets="all" />
+    <!-- used by EmberAPI; listed here so it is in the program's deps.json on .NET 10 -->
+    <PackageReference Include="VideoLibrary" Version="3.1.2" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>
