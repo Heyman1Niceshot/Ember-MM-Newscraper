@@ -780,11 +780,35 @@ Public Class Scanner
 
         GetFolderContents_TVEpisode(DBTVEpisode)
 
-        For Each sEpisode As EpisodeItem In RegexGetTVEpisode(DBTVEpisode.Filename, DBTVEpisode.ShowID)
+        Dim lstEpisodeItems As List(Of EpisodeItem) = RegexGetTVEpisode(DBTVEpisode.Filename, DBTVEpisode.ShowID)
+        For Each sEpisode As EpisodeItem In lstEpisodeItems
             Dim ToNfo As Boolean = False
 
             'It's a clone needed to prevent overwriting information of MultiEpisodes
             Dim cEpisode As Database.DBElement = CType(DBTVEpisode.CloneDeep, Database.DBElement)
+
+            'Kodi v22+: each episode of a multi-episode file can have its own NFO and thumb ("<file>-S01E02.nfo", "<file>-S01E02-thumb.jpg")
+            If lstEpisodeItems.Count > 1 AndAlso Not sEpisode.byDate Then
+                Dim sSuffix As String = FileUtils.GetFilenameList.MultiEpisodeSuffix(sEpisode.Season, sEpisode.Episode)
+                If Not String.IsNullOrEmpty(sSuffix) Then
+                    Dim sFileBase As String = FileUtils.Common.RemoveExtFromPath(cEpisode.Filename)
+                    Dim sEpisodeBase As String = String.Concat(sFileBase, sSuffix)
+                    'a "-SxxEyy" file found for the whole video file may belong to another episode of it
+                    Dim rOtherEpisode As New Regex(String.Concat("^", Regex.Escape(sFileBase), "-S\d+E\d+(\.nfo|-thumb\.jpg)$"), RegexOptions.IgnoreCase)
+
+                    If File.Exists(String.Concat(sEpisodeBase, ".nfo")) Then
+                        cEpisode.NfoPath = String.Concat(sEpisodeBase, ".nfo")
+                    ElseIf cEpisode.NfoPathSpecified AndAlso rOtherEpisode.IsMatch(cEpisode.NfoPath) Then
+                        cEpisode.NfoPath = If(File.Exists(String.Concat(sFileBase, ".nfo")), String.Concat(sFileBase, ".nfo"), String.Empty)
+                    End If
+
+                    If File.Exists(String.Concat(sEpisodeBase, "-thumb.jpg")) Then
+                        cEpisode.ImagesContainer.Poster.LocalFilePath = String.Concat(sEpisodeBase, "-thumb.jpg")
+                    ElseIf cEpisode.ImagesContainer.Poster.LocalFilePathSpecified AndAlso rOtherEpisode.IsMatch(cEpisode.ImagesContainer.Poster.LocalFilePath) Then
+                        cEpisode.ImagesContainer.Poster.LocalFilePath = If(File.Exists(String.Concat(sFileBase, "-thumb.jpg")), String.Concat(sFileBase, "-thumb.jpg"), String.Empty)
+                    End If
+                End If
+            End If
 
             If cEpisode.NfoPathSpecified Then
                 If sEpisode.byDate Then
@@ -1195,7 +1219,7 @@ Public Class Scanner
         Return False
     End Function
 
-    Public Shared Function RegexGetTVEpisode(ByVal sPath As String, ByVal ShowID As Long) As List(Of EpisodeItem)
+    Public Shared Function RegexGetTVEpisode(ByVal sPath As String, ByVal ShowID As Long, Optional ByVal bLog As Boolean = True) As List(Of EpisodeItem)
         Dim retEpisodeItemsList As New List(Of EpisodeItem)
 
         For Each rShow As Settings.regexp In Master.eSettings.TVShowMatching
@@ -1212,14 +1236,14 @@ Public Class Scanner
                 If rShow.byDate Then
                     If Not RegexGetAiredDate(sMatch, eItem) Then Continue For
                     retEpisodeItemsList.Add(eItem)
-                    logger.Info(String.Format("[Scanner] [RegexGetTVEpisode] Found date based match {0} ({1}) [{2}]", sPath, eItem.Aired, rShow.Regexp))
+                    If bLog Then logger.Info(String.Format("[Scanner] [RegexGetTVEpisode] Found date based match {0} ({1}) [{2}]", sPath, eItem.Aired, rShow.Regexp))
                 Else
                     If Not RegexGetSeasonAndEpisodeNumber(sMatch, eItem, defaultSeason) Then
                         logger.Warn(String.Format("[Scanner] [RegexGetTVEpisode] Can't get a proper season and episode number for file {0} [{1}]", sPath, rShow.Regexp))
                         Continue For
                     End If
                     retEpisodeItemsList.Add(eItem)
-                    logger.Info(String.Format("[Scanner] [RegexGetTVEpisode] Found episode match {0} (s{1}e{2}{3}) [{4}]", sPath, eItem.Season, eItem.Episode, If(Not eItem.SubEpisode = -1, String.Concat(".", eItem.SubEpisode), String.Empty), rShow.Regexp))
+                    If bLog Then logger.Info(String.Format("[Scanner] [RegexGetTVEpisode] Found episode match {0} (s{1}e{2}{3}) [{4}]", sPath, eItem.Season, eItem.Episode, If(Not eItem.SubEpisode = -1, String.Concat(".", eItem.SubEpisode), String.Empty), rShow.Regexp))
                 End If
 
                 ' Grab the remainder from first regexp run
@@ -1239,7 +1263,7 @@ Public Class Scanner
                                 eItem = New EpisodeItem
                                 RegexGetSeasonAndEpisodeNumber(reg.Match(remainder), eItem, defaultSeason)
                                 retEpisodeItemsList.Add(eItem)
-                                logger.Info(String.Format("[Scanner] [RegexGetTVEpisode] Adding new season {0}, multipart episode {1} [{2}]", eItem.Season, eItem.Episode, rShow.Regexp))
+                                If bLog Then logger.Info(String.Format("[Scanner] [RegexGetTVEpisode] Adding new season {0}, multipart episode {1} [{2}]", eItem.Season, eItem.Episode, rShow.Regexp))
                                 remainder = reg.Match(remainder).Groups(3).Value
                             ElseIf (regexp2pos < regexppos AndAlso regexp2pos <> -1) OrElse (regexp2pos >= 0 AndAlso regexppos = -1) Then
                                 Dim endPattern As String = String.Empty
@@ -1264,7 +1288,7 @@ Public Class Scanner
                                 End If
 
                                 retEpisodeItemsList.Add(eItem)
-                                logger.Info(String.Format("[Scanner] [RegexGetTVEpisode] Adding multipart episode {0} [{1}]", eItem.Episode, Master.eSettings.TVMultiPartMatching))
+                                If bLog Then logger.Info(String.Format("[Scanner] [RegexGetTVEpisode] Adding multipart episode {0} [{1}]", eItem.Episode, Master.eSettings.TVMultiPartMatching))
                                 remainder = remainder.Substring(reg2.Match(remainder).Length)
                             End If
                         End While
