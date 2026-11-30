@@ -1027,6 +1027,43 @@ Namespace FileUtils
 
 #Region "Methods"
         ''' <summary>
+        ''' Kodi v22+ names the NFO and thumb of each episode inside a multi-episode file
+        ''' with a "-SxxEyy" suffix, e.g. "Show S01E01E02-S01E02.nfo" and "Show S01E01E02-S01E02-thumb.jpg"
+        ''' </summary>
+        ''' <returns>The suffix (e.g. "-S01E02"), or String.Empty if the episode is not part of a multi-episode file</returns>
+        Public Shared Function MultiEpisodeSuffix(ByVal iSeason As Integer, ByVal iEpisode As Integer) As String
+            If iSeason < 0 OrElse iEpisode < 0 Then Return String.Empty
+            Return String.Format("-S{0}E{1}", iSeason.ToString("00"), iEpisode.ToString("00"))
+        End Function
+
+        ''' <summary>
+        ''' Returns the Kodi v22+ suffix for an episode that shares its video file with other episodes,
+        ''' or String.Empty if the option is disabled or the file holds only one episode
+        ''' </summary>
+        Public Shared Function MultiEpisodeSuffix(ByVal DBElement As Database.DBElement) As String
+            If Not Master.eSettings.TVUseFrodo OrElse Not Master.eSettings.TVEpisodeMultiEpisodeSeparateFrodo Then Return String.Empty
+            If DBElement Is Nothing OrElse DBElement.TVEpisode Is Nothing Then Return String.Empty
+            If Not DBElement.FilenameSpecified Then Return String.Empty
+            Try
+                'the file name tells whether it holds more than one episode (the database may not list all episodes yet while a new file is being added)
+                Dim bIsMulti As Boolean = Scanner.RegexGetTVEpisode(DBElement.Filename, DBElement.ShowID, False).Count > 1
+                If Not bIsMulti AndAlso DBElement.FilenameIDSpecified Then
+                    Using SQLCommand As SQLite.SQLiteCommand = Master.DB.MyVideosDBConn.CreateCommand()
+                        SQLCommand.CommandText = "SELECT COUNT(*) FROM episode WHERE idFile = (?)"
+                        Dim parFileID As SQLite.SQLiteParameter = SQLCommand.Parameters.Add("parFileID", DbType.Int64, 0, "idFile")
+                        parFileID.Value = DBElement.FilenameID
+                        bIsMulti = Convert.ToInt64(SQLCommand.ExecuteScalar()) > 1
+                    End Using
+                End If
+                If Not bIsMulti Then Return String.Empty
+            Catch ex As Exception
+                logger.Error(ex, New StackFrame().GetMethod().Name)
+                Return String.Empty
+            End Try
+            Return MultiEpisodeSuffix(DBElement.TVEpisode.Season, DBElement.TVEpisode.Episode)
+        End Function
+
+        ''' <summary>
         ''' Creates a list of filenames to save or read movie content
         ''' </summary>
         ''' <param name="mType"></param>
@@ -2070,6 +2107,12 @@ Namespace FileUtils
             Dim fEpisodeParentPath As String = Directory.GetParent(DBElement.Filename).FullName
             Dim sSeason As String = DBElement.TVEpisode.Season.ToString.PadLeft(2, Convert.ToChar("0"))
 
+            'Kodi v22+: separate NFO and thumb for each episode of a multi-episode file
+            Dim sMultiSuffix As String = String.Empty
+            If mType = Enums.ModifierType.EpisodeNFO OrElse mType = Enums.ModifierType.EpisodePoster Then
+                sMultiSuffix = MultiEpisodeSuffix(DBElement)
+            End If
+
             Select Case mType
                 Case Enums.ModifierType.EpisodeActorThumbs
                     With Master.eSettings
@@ -2090,7 +2133,7 @@ Namespace FileUtils
 
                 Case Enums.ModifierType.EpisodeNFO
                     With Master.eSettings
-                        If .TVUseFrodo AndAlso .TVEpisodeNFOFrodo Then FilenameList.Add(String.Concat(fEpisodePath, ".nfo"))
+                        If .TVUseFrodo AndAlso .TVEpisodeNFOFrodo Then FilenameList.Add(String.Concat(fEpisodePath, sMultiSuffix, ".nfo"))
                         If .TVUseBoxee AndAlso .TVEpisodeNFOBoxee Then FilenameList.Add(String.Concat(fEpisodePath, ".nfo"))
                         If .TVUseYAMJ AndAlso .TVEpisodeNFOYAMJ Then FilenameList.Add(String.Concat(fEpisodePath, ".nfo"))
                         If .TVUseExpert AndAlso Not String.IsNullOrEmpty(.TVEpisodeNFOExpert) Then
@@ -2102,7 +2145,7 @@ Namespace FileUtils
 
                 Case Enums.ModifierType.EpisodePoster
                     With Master.eSettings
-                        If .TVUseFrodo AndAlso .TVEpisodePosterFrodo Then FilenameList.Add(String.Concat(fEpisodePath, "-thumb.jpg"))
+                        If .TVUseFrodo AndAlso .TVEpisodePosterFrodo Then FilenameList.Add(String.Concat(fEpisodePath, sMultiSuffix, "-thumb.jpg"))
                         If .TVUseBoxee AndAlso .TVEpisodePosterBoxee Then FilenameList.Add(String.Concat(fEpisodePath, ".tbn"))
                         If .TVUseYAMJ AndAlso .TVEpisodePosterYAMJ Then FilenameList.Add(String.Concat(fEpisodePath, ".videoimage.jpg"))
                         If .TVUseExpert AndAlso Not String.IsNullOrEmpty(.TVEpisodePosterExpert) Then

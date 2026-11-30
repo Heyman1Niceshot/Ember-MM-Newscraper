@@ -3826,6 +3826,7 @@ Public Class dlgSettings
             chkTVEpisodeActorThumbsFrodo.Checked = .TVEpisodeActorThumbsFrodo
             chkTVEpisodeNFOFrodo.Checked = .TVEpisodeNFOFrodo
             chkTVEpisodePosterFrodo.Checked = .TVEpisodePosterFrodo
+            chkTVEpisodeMultiEpisodeSeparateFrodo.Checked = .TVEpisodeMultiEpisodeSeparateFrodo
             chkTVSeasonBannerFrodo.Checked = .TVSeasonBannerFrodo
             chkTVSeasonFanartFrodo.Checked = .TVSeasonFanartFrodo
             chkTVSeasonPosterFrodo.Checked = .TVSeasonPosterFrodo
@@ -5678,6 +5679,7 @@ Public Class dlgSettings
             .TVEpisodeActorThumbsFrodo = chkTVEpisodeActorThumbsFrodo.Checked
             .TVEpisodeNFOFrodo = chkTVEpisodeNFOFrodo.Checked
             .TVEpisodePosterFrodo = chkTVEpisodePosterFrodo.Checked
+            .TVEpisodeMultiEpisodeSeparateFrodo = chkTVEpisodeMultiEpisodeSeparateFrodo.Checked
             .TVSeasonBannerFrodo = chkTVSeasonBannerFrodo.Checked
             .TVSeasonFanartFrodo = chkTVSeasonFanartFrodo.Checked
             .TVSeasonPosterFrodo = chkTVSeasonPosterFrodo.Checked
@@ -7507,6 +7509,7 @@ Public Class dlgSettings
         chkTVEpisodeActorThumbsFrodo.Enabled = chkTVUseFrodo.Checked
         chkTVEpisodeNFOFrodo.Enabled = chkTVUseFrodo.Checked
         chkTVEpisodePosterFrodo.Enabled = chkTVUseFrodo.Checked
+        chkTVEpisodeMultiEpisodeSeparateFrodo.Enabled = chkTVUseFrodo.Checked
         chkTVSeasonBannerFrodo.Enabled = chkTVUseFrodo.Checked
         chkTVSeasonFanartFrodo.Enabled = chkTVUseFrodo.Checked
         chkTVSeasonPosterFrodo.Enabled = chkTVUseFrodo.Checked
@@ -7521,6 +7524,7 @@ Public Class dlgSettings
             chkTVEpisodeActorThumbsFrodo.Checked = False
             chkTVEpisodeNFOFrodo.Checked = False
             chkTVEpisodePosterFrodo.Checked = False
+            chkTVEpisodeMultiEpisodeSeparateFrodo.Checked = False
             chkTVSeasonBannerFrodo.Checked = False
             chkTVSeasonFanartFrodo.Checked = False
             chkTVSeasonPosterFrodo.Checked = False
@@ -8216,6 +8220,7 @@ Public Class dlgSettings
         chkTVEpisodeNFOYAMJ.CheckedChanged,
         chkTVEpisodePosterBoxee.CheckedChanged,
         chkTVEpisodePosterFrodo.CheckedChanged,
+        chkTVEpisodeMultiEpisodeSeparateFrodo.CheckedChanged,
         chkTVEpisodePosterKeepExisting.CheckedChanged,
         chkTVEpisodePosterPrefSizeOnly.CheckedChanged,
         chkTVEpisodePosterYAMJ.CheckedChanged,

@@ -780,6 +780,7 @@ Partial Class dlgSettings
         Me.lblTVSourcesFilenamingKodiDefaultsHeaderFrodoHelixTVShow = New System.Windows.Forms.Label()
         Me.chkTVEpisodeActorThumbsFrodo = New System.Windows.Forms.CheckBox()
         Me.chkTVEpisodePosterFrodo = New System.Windows.Forms.CheckBox()
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo = New System.Windows.Forms.CheckBox()
         Me.lblTVSourcesFilenamingKodiDefaultsHeaderFrodoHelixSeason = New System.Windows.Forms.Label()
         Me.lblTVSourcesFilenamingKodiDefaultsHeaderFrodoHelixEpisode = New System.Windows.Forms.Label()
         Me.lblTVSourcesFilenamingKodiDefaultsActorThumbs = New System.Windows.Forms.Label()
@@ -11649,6 +11650,8 @@ Partial Class dlgSettings
         Me.tblTVSourcesFileNamingKodiDefaultsOpts.Controls.Add(Me.lblTVSourcesFilenamingKodiDefaultsNFO, 0, 7)
         Me.tblTVSourcesFileNamingKodiDefaultsOpts.Controls.Add(Me.chkTVEpisodeNFOFrodo, 1, 7)
         Me.tblTVSourcesFileNamingKodiDefaultsOpts.Controls.Add(Me.chkTVShowNFOFrodo, 3, 7)
+        Me.tblTVSourcesFileNamingKodiDefaultsOpts.Controls.Add(Me.chkTVEpisodeMultiEpisodeSeparateFrodo, 0, 9)
+        Me.tblTVSourcesFileNamingKodiDefaultsOpts.SetColumnSpan(Me.chkTVEpisodeMultiEpisodeSeparateFrodo, 4)
         Me.tblTVSourcesFileNamingKodiDefaultsOpts.Dock = System.Windows.Forms.DockStyle.Fill
         Me.tblTVSourcesFileNamingKodiDefaultsOpts.Location = New System.Drawing.Point(3, 18)
         Me.tblTVSourcesFileNamingKodiDefaultsOpts.Name = "tblTVSourcesFileNamingKodiDefaultsOpts"
@@ -11916,6 +11919,19 @@ Partial Class dlgSettings
         Me.chkTVEpisodeNFOFrodo.Size = New System.Drawing.Size(15, 14)
         Me.chkTVEpisodeNFOFrodo.TabIndex = 9
         Me.chkTVEpisodeNFOFrodo.UseVisualStyleBackColor = True
+        '
+        'chkTVEpisodeMultiEpisodeSeparateFrodo
+        '
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo.Anchor = System.Windows.Forms.AnchorStyles.Left
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo.AutoSize = True
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo.Enabled = False
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo.Font = New System.Drawing.Font("Segoe UI", 8.25!)
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo.Location = New System.Drawing.Point(3, 182)
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo.Name = "chkTVEpisodeMultiEpisodeSeparateFrodo"
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo.Size = New System.Drawing.Size(240, 17)
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo.TabIndex = 20
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo.Text = "Multi-episode files: one NFO per episode (Kodi 22+)"
+        Me.chkTVEpisodeMultiEpisodeSeparateFrodo.UseVisualStyleBackColor = True
         '
         'chkTVShowNFOFrodo
         '
@@ -25379,6 +25395,7 @@ End Sub
     Friend WithEvents chkTVEpisodeActorThumbsFrodo As System.Windows.Forms.CheckBox
     Friend WithEvents chkTVSeasonBannerFrodo As System.Windows.Forms.CheckBox
     Friend WithEvents chkTVEpisodePosterFrodo As System.Windows.Forms.CheckBox
+    Friend WithEvents chkTVEpisodeMultiEpisodeSeparateFrodo As System.Windows.Forms.CheckBox
     Friend WithEvents chkTVShowActorThumbsFrodo As System.Windows.Forms.CheckBox
     Friend WithEvents chkTVSeasonFanartFrodo As System.Windows.Forms.CheckBox
     Friend WithEvents chkTVShowFanartFrodo As System.Windows.Forms.CheckBox
