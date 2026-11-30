@@ -225,7 +225,7 @@ Public Class Scraper
                     For Each jContent As Newtonsoft.Json.Linq.JToken In jListContent
                         Dim strText As String = If(jContent("text") Is Nothing, String.Empty, jContent("text").ToString.Trim)
                         Dim dDate As Date
-                        If Date.TryParseExact(strText, strFormats, Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.None, dDate) AndAlso dDate < dEarliest Then
+                        If Date.TryParseExact(strText, strFormats, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, dDate) AndAlso dDate < dEarliest Then
                             dEarliest = dDate
                         End If
                     Next
