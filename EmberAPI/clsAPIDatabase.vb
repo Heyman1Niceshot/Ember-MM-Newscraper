@@ -1788,7 +1788,11 @@ Public Class Database
             SQLcommand.CommandText = "SELECT idShow, TVShowPath FROM tvshow;"
             Using SQLreader As SQLiteDataReader = SQLcommand.ExecuteReader()
                 While SQLreader.Read
-                    tList.Add(SQLreader("TVShowPath").ToString.ToLower, SQLreader("idShow"))
+                    'keys are lower case: two show folders that differ only by case would otherwise crash with "Item has already been added"
+                    Dim strKey As String = SQLreader("TVShowPath").ToString.ToLower
+                    If Not tList.ContainsKey(strKey) Then
+                        tList.Add(strKey, SQLreader("idShow"))
+                    End If
                 End While
             End Using
         End Using
