@@ -574,6 +574,9 @@
       <SubType>Designer</SubType>
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
+    <None Include="DB\MyVideosDBSQL_v48_Patch.xml">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
     <Content Include="Defaults\Core.Mapping.Editions.xml">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>

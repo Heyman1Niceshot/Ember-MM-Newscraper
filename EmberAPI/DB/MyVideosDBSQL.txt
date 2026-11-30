@@ -354,7 +354,8 @@ CREATE TABLE movie (
         Language        text,
         iUserRating		integer NOT NULL DEFAULT 0,
 		userNote		text,
-		edition			text
+		edition			text,
+		OriginalLanguage	text
         );
 
         CREATE TRIGGER delete_movie
@@ -500,7 +501,8 @@ CREATE TABLE tvshow (
 		iUserRating			integer NOT NULL DEFAULT 0,
         Certification		text,
 		userNote			text,
-		Tagline				text
+		Tagline				text,
+		OriginalLanguage	text
 		);
 
         CREATE UNIQUE INDEX UniqueTVShowPath

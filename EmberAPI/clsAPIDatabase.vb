@@ -1124,7 +1124,7 @@ Public Class Database
     Public Function Connect_MyVideos() As Boolean
 
         'set database version
-        Dim MyVideosDBVersion As Integer = 48
+        Dim MyVideosDBVersion As Integer = 49
 
         'set database filename
         Dim MyVideosDB As String = String.Format("MyVideos{0}.emm", MyVideosDBVersion)
@@ -2359,6 +2359,7 @@ Public Class Database
                         If Not DBNull.Value.Equals(SQLreader("iUserRating")) Then .UserRating = Convert.ToInt32(SQLreader("iUserRating"))
                         If Not DBNull.Value.Equals(SQLreader("userNote")) Then .UserNote = SQLreader("userNote").ToString
                         If Not DBNull.Value.Equals(SQLreader("edition")) Then .Edition = SQLreader("edition").ToString
+                        If Not DBNull.Value.Equals(SQLreader("OriginalLanguage")) Then .OriginalLanguage = SQLreader("OriginalLanguage").ToString
                         If Not DBNull.Value.Equals(SQLreader("year")) Then .Year = SQLreader("year").ToString
                     End With
                 End If
@@ -3096,6 +3097,7 @@ Public Class Database
                         If Not DBNull.Value.Equals(SQLreader("Certification")) Then .AddCertificationsFromString(SQLreader("Certification").ToString)
                         If Not DBNull.Value.Equals(SQLreader("userNote")) Then .UserNote = SQLreader("userNote").ToString
                         If Not DBNull.Value.Equals(SQLreader("Tagline")) Then .Tagline = SQLreader("Tagline").ToString
+                        If Not DBNull.Value.Equals(SQLreader("OriginalLanguage")) Then .OriginalLanguage = SQLreader("OriginalLanguage").ToString
                     End With
                 End If
             End Using
@@ -3378,7 +3380,8 @@ Public Class Database
                 "Language",
                 "iUserRating",
                 "userNote",
-                "edition"
+                "edition",
+                "OriginalLanguage"
             }
             sqlCommand.CommandText = String.Format("{0}{1}) VALUES ({2}",
                                                    sqlCommand.CommandText,
@@ -3440,6 +3443,7 @@ Public Class Database
             Dim par_iUserRating As SQLiteParameter = sqlCommand.Parameters.Add("par_iUserRating", DbType.Int64, 0, "iUserRating")
             Dim par_userNote As SQLiteParameter = sqlCommand.Parameters.Add("par_userNote", DbType.String, 0, "userNote")
             Dim par_edition As SQLiteParameter = sqlCommand.Parameters.Add("par_edition", DbType.String, 0, "edition")
+            Dim par_OriginalLanguage As SQLiteParameter = sqlCommand.Parameters.Add("par_OriginalLanguage", DbType.String, 0, "OriginalLanguage")
 
             Try
                 If Not Master.eSettings.GeneralDateAddedIgnoreNFO AndAlso dbElement.Movie.DateAddedSpecified Then
@@ -3609,6 +3613,7 @@ Public Class Database
             par_VideoSource.Value = dbElement.VideoSource
             par_Language.Value = dbElement.Language
             par_edition.Value = dbElement.Edition
+            par_OriginalLanguage.Value = dbElement.Movie.OriginalLanguage
 
             par_idSource.Value = dbElement.Source.ID
 
@@ -4737,7 +4742,8 @@ Public Class Database
                 "iUserRating",
                 "Certification",
                 "userNote",
-                "Tagline"
+                "Tagline",
+                "OriginalLanguage"
             }
             sqlCommand.CommandText = String.Format("{0}{1}) VALUES ({2}",
                                                    sqlCommand.CommandText,
@@ -4781,6 +4787,7 @@ Public Class Database
             Dim par_Certification As SQLiteParameter = sqlCommand.Parameters.Add("par_Certification", DbType.String, 0, "Certification")
             Dim par_userNote As SQLiteParameter = sqlCommand.Parameters.Add("par_userNote", DbType.String, 0, "userNote")
             Dim par_Tagline As SQLiteParameter = sqlCommand.Parameters.Add("par_Tagline", DbType.String, 0, "Tagline")
+            Dim par_OriginalLanguage As SQLiteParameter = sqlCommand.Parameters.Add("par_OriginalLanguage", DbType.String, 0, "OriginalLanguage")
 
             With dbElement.TVShow
                 par_Certification.Value = String.Join(" / ", .Certifications.ToArray)
@@ -4801,6 +4808,7 @@ Public Class Database
                 par_Title.Value = .Title
                 par_Votes.Value = .Votes
                 par_userNote.Value = .UserNote
+                par_OriginalLanguage.Value = .OriginalLanguage
             End With
 
             'First let's save it to NFO, even because we will need the NFO path
