@@ -1476,10 +1476,11 @@ Public Class frmMain
             DBScrapeMovie = Master.DB.Load_Movie(Convert.ToInt64(tScrapeItem.DataRow.Item("idMovie")))
 
             If tScrapeItem.ScrapeModifiers.MainNFO Then
-                If ModulesManager.Instance.ScrapeData_Movie(DBScrapeMovie, tScrapeItem.ScrapeModifiers, Args.ScrapeType, Args.ScrapeOptions, Args.ScrapeList.Count = 1) Then
-                    logger.Trace(String.Format("[Movie Scraper] [Cancelled] Scraping {0}", OldTitle))
+                Dim bScrapeCancelled As Boolean = ModulesManager.Instance.ScrapeData_Movie(DBScrapeMovie, tScrapeItem.ScrapeModifiers, Args.ScrapeType, Args.ScrapeOptions, Args.ScrapeList.Count = 1)
+                If ShouldSkipMovieScrapeItem(DBScrapeMovie, tScrapeItem.ScrapeModifiers, bScrapeCancelled) Then
+                    logger.Trace(String.Format("[Movie Scraper] [{0}] Scraping {1}", If(bScrapeCancelled, "Cancelled", "Skipped"), OldTitle))
                     Cancelled = True
-                    If Args.ScrapeType = Enums.ScrapeType.SingleAuto OrElse Args.ScrapeType = Enums.ScrapeType.SingleField OrElse Args.ScrapeType = Enums.ScrapeType.SingleScrape Then
+                    If bScrapeCancelled AndAlso (Args.ScrapeType = Enums.ScrapeType.SingleAuto OrElse Args.ScrapeType = Enums.ScrapeType.SingleField OrElse Args.ScrapeType = Enums.ScrapeType.SingleScrape) Then
                         bwMovieScraper.CancelAsync()
                     End If
                 End If
@@ -1501,10 +1502,11 @@ Public Class frmMain
                     tScrapeItem.ScrapeModifiers.MainTrailer) Then
                     Dim tModifiers As New Structures.ScrapeModifiers With {.MainNFO = True}
                     Dim tOptions As New Structures.ScrapeOptions 'set all values to false to not override any field. ID's are always determined.
-                    If ModulesManager.Instance.ScrapeData_Movie(DBScrapeMovie, tModifiers, Args.ScrapeType, tOptions, Args.ScrapeList.Count = 1) Then
-                        logger.Trace(String.Format("[Movie Scraper] [Cancelled] Scraping {0}", OldTitle))
+                    Dim bScrapeCancelled As Boolean = ModulesManager.Instance.ScrapeData_Movie(DBScrapeMovie, tModifiers, Args.ScrapeType, tOptions, Args.ScrapeList.Count = 1)
+                    If ShouldSkipMovieScrapeItem(DBScrapeMovie, tModifiers, bScrapeCancelled) Then
+                        logger.Trace(String.Format("[Movie Scraper] [{0}] Scraping {1}", If(bScrapeCancelled, "Cancelled", "Skipped"), OldTitle))
                         Cancelled = True
-                        If Args.ScrapeType = Enums.ScrapeType.SingleAuto OrElse Args.ScrapeType = Enums.ScrapeType.SingleField OrElse Args.ScrapeType = Enums.ScrapeType.SingleScrape Then
+                        If bScrapeCancelled AndAlso (Args.ScrapeType = Enums.ScrapeType.SingleAuto OrElse Args.ScrapeType = Enums.ScrapeType.SingleField OrElse Args.ScrapeType = Enums.ScrapeType.SingleScrape) Then
                             bwMovieScraper.CancelAsync()
                         End If
                     End If
@@ -5140,6 +5142,15 @@ Public Class frmMain
         End If
     End Sub
 
+    ''' <summary>
+    ''' A movie scrape item is skipped (not saved) when the user cancelled, or when the NFO scrape found no match (no IMDb/TMDB ID)
+    ''' </summary>
+    Private Function ShouldSkipMovieScrapeItem(ByVal tDBElement As Database.DBElement, ByVal tScrapeModifiers As Structures.ScrapeModifiers, ByVal bScrapeCancelled As Boolean) As Boolean
+        If bScrapeCancelled Then Return True
+        If tScrapeModifiers.MainNFO AndAlso Not tDBElement.Movie.UniqueIDsSpecified Then Return True
+        Return False
+    End Function
+
     Private Function DataGridView_ColumnAnyInfoValue(ByVal dgView As DataGridView, ByVal row As Integer) As Boolean
         If dgView IsNot Nothing AndAlso row >= 0 Then
             Return _
@@ -5165,8 +5176,12 @@ Public Class frmMain
     End Function
 
     Private Function DataGridView_ColumnHasValue(ByVal dgView As DataGridView, ByVal columnName As String, ByVal row As Integer) As Boolean
-        If dgView IsNot Nothing AndAlso Not String.IsNullOrEmpty(columnName) AndAlso row >= 0 Then
-            Return DataGridView_ColumnExists(dgView, columnName) AndAlso Not String.IsNullOrEmpty(dgView.Item(columnName, row).Value.ToString)
+        If dgView IsNot Nothing AndAlso Not String.IsNullOrEmpty(columnName) AndAlso row >= 0 AndAlso row < dgView.Rows.Count Then
+            If DataGridView_ColumnExists(dgView, columnName) Then
+                'an empty cell (Nothing/DBNull) means "no value", not a crash
+                Dim oValue As Object = dgView.Item(columnName, row).Value
+                Return oValue IsNot Nothing AndAlso Not Convert.IsDBNull(oValue) AndAlso Not String.IsNullOrEmpty(oValue.ToString)
+            End If
         End If
         Return False
     End Function
@@ -10216,6 +10231,7 @@ Public Class frmMain
             End If
 
             If fScanner.IsBusy Then fScanner.Cancel()
+            RemoveHandler fScanner.ProgressUpdate, AddressOf ScannerProgressUpdate
             If bwLoadImages_Movie.IsBusy Then bwLoadImages_Movie.CancelAsync()
             If bwLoadImages_Movieset.IsBusy Then bwLoadImages_Movieset.CancelAsync()
             If bwLoadImages_MoviesetMoviePosters.IsBusy Then bwLoadImages_MoviesetMoviePosters.CancelAsync()
@@ -15567,10 +15583,10 @@ Public Class frmMain
             newRow = newTable.Rows.Item(0)
         End If
 
-        Dim dRow = dtMovies.NewRow()
-        dRow.ItemArray = newRow.ItemArray
-
         If newRow IsNot Nothing Then
+            Dim dRow = dtMovies.NewRow()
+            dRow.ItemArray = newRow.ItemArray
+
             RemoveHandler dgvMovies.CellEnter, AddressOf dgvMovies_CellEnter
             If InvokeRequired Then
                 Invoke(myDelegate, New Object() {dtMovies, dRow})

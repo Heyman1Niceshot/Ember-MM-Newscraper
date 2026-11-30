@@ -177,6 +177,15 @@ Public Class APIXML
         End Try
     End Sub
 
+    ''' <summary>
+    ''' Puts the "has preferred language" marker on an audio flag. The marker image is disposed after drawing.
+    ''' </summary>
+    Private Shared Function AddLanguageOverlay(ByVal imgUnderlay As Image) As Image
+        Using imgLanguage As Image = Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "HasLanguage.png"))
+            Return ImageUtils.SetOverlay(imgUnderlay, 64, 44, imgLanguage, 4)
+        End Using
+    End Function
+
     Public Shared Function GetAVImages(ByVal fiAV As MediaContainers.Fileinfo, ByVal fName As String, ByVal isTV As Boolean, ByVal videoSource As String) As Image()
         Dim iReturn(19) As Image
         Dim tVideo As MediaContainers.Video = NFO.GetBestVideo(fiAV)
@@ -233,7 +242,7 @@ Public Class APIXML
                 If acodecFlag IsNot Nothing Then
                     If tAudio.HasPreferred Then
                         Dim acodecFlagTemp As Image = acodecFlag.Image
-                        iReturn(3) = ImageUtils.SetOverlay(acodecFlagTemp, 64, 44, Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "HasLanguage.png")), 4)
+                        iReturn(3) = AddLanguageOverlay(acodecFlagTemp)
                     Else
                         iReturn(3) = acodecFlag.Image
                     End If
@@ -242,13 +251,13 @@ Public Class APIXML
                     If acodecFlag IsNot Nothing Then
                         If tAudio.HasPreferred Then
                             Dim acodecFlagTemp As Image = acodecFlag.Image
-                            iReturn(3) = ImageUtils.SetOverlay(acodecFlagTemp, 64, 44, Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "HasLanguage.png")), 4)
+                            iReturn(3) = AddLanguageOverlay(acodecFlagTemp)
                         Else
                             iReturn(3) = acodecFlag.Image
                         End If
                     Else
                         If tAudio.HasPreferred Then
-                            iReturn(3) = ImageUtils.SetOverlay(Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "unknown.png")), 64, 44, Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "HasLanguage.png")), 4)
+                            iReturn(3) = AddLanguageOverlay(Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "unknown.png")))
                         Else
                             iReturn(3) = Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "questionmark.png"))
                         End If
@@ -349,7 +358,7 @@ Public Class APIXML
             iReturn(1) = Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "questionmark.png"))
             iReturn(2) = Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "questionmark.png"))
             If tAudio.HasPreferred Then
-                iReturn(3) = ImageUtils.SetOverlay(Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "questionmark.png")), 64, 44, Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "HasLanguage.png")), 4)
+                iReturn(3) = AddLanguageOverlay(Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "questionmark.png")))
             Else
                 iReturn(3) = Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "questionmark.png"))
             End If

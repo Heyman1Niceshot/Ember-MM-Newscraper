@@ -47,10 +47,13 @@ Public Class ImageUtils
         Using sImage As New Bitmap(oImage)
             'now overlay "DUPLICATE" image
             Using grOverlay As Graphics = Graphics.FromImage(sImage)
-                Dim oWidth As Integer = If(sImage.Width >= Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Duplicate.png")).Width, Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Duplicate.png")).Width, sImage.Width)
-                Dim oheight As Integer = If(sImage.Height >= Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Duplicate.png")).Height, Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Duplicate.png")).Height, sImage.Height)
-                grOverlay.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
-                grOverlay.DrawImage(Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Duplicate.png")), 0, 0, oWidth, oheight)
+                'load the overlay once and dispose it (it was loaded 5 times per call and never released)
+                Using imgStamp As Image = Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Duplicate.png"))
+                    Dim oWidth As Integer = If(sImage.Width >= imgStamp.Width, imgStamp.Width, sImage.Width)
+                    Dim oheight As Integer = If(sImage.Height >= imgStamp.Height, imgStamp.Height, sImage.Height)
+                    grOverlay.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
+                    grOverlay.DrawImage(imgStamp, 0, 0, oWidth, oheight)
+                End Using
             End Using
             Dim nImage As New Images
             nImage.UpdateMSfromImg(sImage)
@@ -69,10 +72,13 @@ Public Class ImageUtils
         Using nImage As New Bitmap(GrayScale(oImage).Image)
             'now overlay "missing" image
             Using grOverlay As Graphics = Graphics.FromImage(nImage)
-                Dim oWidth As Integer = If(nImage.Width >= Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Missing.png")).Width, Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Missing.png")).Width, nImage.Width)
-                Dim oheight As Integer = If(nImage.Height >= Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Missing.png")).Height, Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Missing.png")).Height, nImage.Height)
-                grOverlay.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
-                grOverlay.DrawImage(Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Missing.png")), 0, 0, oWidth, oheight)
+                'load the overlay once and dispose it (it was loaded 5 times per call and never released)
+                Using imgStamp As Image = Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Missing.png"))
+                    Dim oWidth As Integer = If(nImage.Width >= imgStamp.Width, imgStamp.Width, nImage.Width)
+                    Dim oheight As Integer = If(nImage.Height >= imgStamp.Height, imgStamp.Height, nImage.Height)
+                    grOverlay.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
+                    grOverlay.DrawImage(imgStamp, 0, 0, oWidth, oheight)
+                End Using
             End Using
             oImage.UpdateMSfromImg(nImage)
         End Using
@@ -270,14 +276,18 @@ Public Class ImageUtils
 
                 grOverlay.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
 
-                grOverlay.DrawImage(Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Overlay.png")), 0, 0, pbUnderlay.Image.Width, bmHeight)
+                Using imgGlass As Image = Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Overlay.png"))
+                    grOverlay.DrawImage(imgGlass, 0, 0, pbUnderlay.Image.Width, bmHeight)
+                End Using
                 pbUnderlay.Image = bmOverlay
 
                 bmOverlay = New Bitmap(pbUnderlay.Image)
             End Using
             Using grOverlay = Graphics.FromImage(bmOverlay)
 
-                grOverlay.DrawImage(Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Overlay2.png")), 0, 0, pbUnderlay.Image.Width, pbUnderlay.Image.Height)
+                Using imgGlass As Image = Image.FromFile(FileUtils.Common.ReturnSettingsFile("Images\Defaults", "Overlay2.png"))
+                    grOverlay.DrawImage(imgGlass, 0, 0, pbUnderlay.Image.Width, pbUnderlay.Image.Height)
+                End Using
                 pbUnderlay.Image = bmOverlay
 
             End Using
