@@ -433,18 +433,7 @@ Public Class dlgIMDBSearchResults_TV
     End Sub
 
     Private Function GetTVShowClone(ByVal original As MediaContainers.TVShow) As MediaContainers.TVShow
-        Try
-            Using mem As New MemoryStream()
-                Dim bin As New Runtime.Serialization.Formatters.Binary.BinaryFormatter(Nothing, New Runtime.Serialization.StreamingContext(Runtime.Serialization.StreamingContextStates.Clone))
-                bin.Serialize(mem, original)
-                mem.Seek(0, SeekOrigin.Begin)
-                Return DirectCast(bin.Deserialize(mem), MediaContainers.TVShow)
-            End Using
-        Catch ex As Exception
-            logger.Error(ex, New StackFrame().GetMethod().Name)
-        End Try
-
-        Return Nothing
+        Return DeepCopy.Clone(original)
     End Function
 
 

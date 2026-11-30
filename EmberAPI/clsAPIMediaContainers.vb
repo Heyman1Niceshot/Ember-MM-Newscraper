@@ -540,15 +540,7 @@ Namespace MediaContainers
 #Region "Methods"
 
         Public Function CloneDeep() As Object Implements ICloneable.Clone
-            Dim Stream As New MemoryStream(50000)
-            Dim Formatter As New Runtime.Serialization.Formatters.Binary.BinaryFormatter()
-            ' Serialisierung über alle Objekte hinweg in einen Stream 
-            Formatter.Serialize(Stream, Me)
-            ' Zurück zum Anfang des Streams und... 
-            Stream.Seek(0, SeekOrigin.Begin)
-            ' ...aus dem Stream in ein Objekt deserialisieren 
-            CloneDeep = Formatter.Deserialize(Stream)
-            Stream.Close()
+            Return DeepCopy.Clone(Me)
         End Function
 
         Public Sub CreateCachePaths_ActorsThumbs()
@@ -628,15 +620,7 @@ Namespace MediaContainers
 #Region "Methods"
 
         Public Function CloneDeep() As Object Implements ICloneable.Clone
-            Dim Stream As New MemoryStream(50000)
-            Dim Formatter As New Runtime.Serialization.Formatters.Binary.BinaryFormatter()
-            ' Serialisierung über alle Objekte hinweg in einen Stream 
-            Formatter.Serialize(Stream, Me)
-            ' Zurück zum Anfang des Streams und... 
-            Stream.Seek(0, SeekOrigin.Begin)
-            ' ...aus dem Stream in ein Objekt deserialisieren 
-            CloneDeep = Formatter.Deserialize(Stream)
-            Stream.Close()
+            Return DeepCopy.Clone(Me)
         End Function
 
 #End Region 'Methods
@@ -1891,15 +1875,7 @@ Namespace MediaContainers
         End Sub
 
         Public Function CloneDeep() As Object Implements ICloneable.Clone
-            Dim Stream As New MemoryStream(50000)
-            Dim Formatter As New Runtime.Serialization.Formatters.Binary.BinaryFormatter()
-            ' Serialisierung über alle Objekte hinweg in einen Stream 
-            Formatter.Serialize(Stream, Me)
-            ' Zurück zum Anfang des Streams und... 
-            Stream.Seek(0, SeekOrigin.Begin)
-            ' ...aus dem Stream in ein Objekt deserialisieren 
-            CloneDeep = Formatter.Deserialize(Stream)
-            Stream.Close()
+            Return DeepCopy.Clone(Me)
         End Function
 
         Public Sub CreateCachePaths_ActorsThumbs()
@@ -3094,15 +3070,7 @@ Namespace MediaContainers
         End Sub
 
         Public Function CloneDeep() As Object Implements ICloneable.Clone
-            Dim Stream As New MemoryStream(50000)
-            Dim Formatter As New Runtime.Serialization.Formatters.Binary.BinaryFormatter()
-            ' Serialisierung über alle Objekte hinweg in einen Stream 
-            Formatter.Serialize(Stream, Me)
-            ' Zurück zum Anfang des Streams und... 
-            Stream.Seek(0, SeekOrigin.Begin)
-            ' ...aus dem Stream in ein Objekt deserialisieren 
-            CloneDeep = Formatter.Deserialize(Stream)
-            Stream.Close()
+            Return DeepCopy.Clone(Me)
         End Function
 
         Public Sub CreateCachePaths_ActorsThumbs()
