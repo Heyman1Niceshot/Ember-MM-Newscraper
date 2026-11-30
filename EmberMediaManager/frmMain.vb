@@ -9647,6 +9647,25 @@ Public Class frmMain
             pnlTopPanelRating.AutoSizeMode = AutoSizeMode.GrowAndShrink
             tblHeader.Dock = DockStyle.Fill
             tblHeader.BringToFront() 'docked last, so it only gets the remaining space
+            'The title used to live in the first row of tblHeader, so it could never be wider than that column and was cut
+            'off where the ratings start. The strip it is drawn in is free across the whole panel (the ratings and info
+            'icons start below it), so put the title directly on pnlTop, drawn over everything, and keep an empty row of
+            'the same height in tblHeader so the tagline stays where it was.
+            If lblTitle.Parent Is tblHeader Then
+                Dim iTitleHeight As Integer = lblTitle.Height
+                Dim nTitleMargin As Padding = lblTitle.Margin
+                tblHeader.Controls.Remove(lblTitle)
+                tblHeader.Controls.Add(New Label With {
+                                       .AutoSize = False,
+                                       .BackColor = Color.Transparent,
+                                       .Margin = nTitleMargin,
+                                       .Size = New Size With {.Height = iTitleHeight, .Width = 1}
+                                       }, 0, 0)
+                pnlTop.Controls.Add(lblTitle)
+                lblTitle.Anchor = AnchorStyles.Top Or AnchorStyles.Left
+                lblTitle.Location = New Point(nTitleMargin.Left, 0)
+                lblTitle.BringToFront()
+            End If
         End If
         tblTopPanelRating = New TableLayoutPanel With {
             .AutoSize = True,
