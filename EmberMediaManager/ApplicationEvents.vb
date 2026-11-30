@@ -174,9 +174,43 @@ Namespace My
         ''' </summary>
         Private Sub MyApplication_UnhandledException(ByVal sender As Object, ByVal e As Microsoft.VisualBasic.ApplicationServices.UnhandledExceptionEventArgs) Handles Me.UnhandledException
             logger.Error(e.Exception, e.Exception.Source)
+            If IsNetworkException(e.Exception) Then
+                'a blocked or failed connection (firewall, antivirus, VPN, site down) should not close Ember
+                e.ExitApplication = False
+                MessageBox.Show(String.Concat(
+                                "Ember could not connect to a website while scraping, so this item was skipped.", Environment.NewLine, Environment.NewLine,
+                                e.Exception.Message, Environment.NewLine, Environment.NewLine,
+                                "If this keeps happening, a firewall, antivirus or VPN is probably blocking Ember. ",
+                                "Allow ""Ember Media Manager.exe"" through it, or pause the VPN, then try again."),
+                                "Ember Media Manager - connection problem", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                Application.Log.WriteException(e.Exception, TraceEventType.Warning, "Network exception, Ember kept running.")
+                Return
+            End If
             MessageBox.Show(e.Exception.Message, "Ember Media Manager", MessageBoxButtons.OK, MessageBoxIcon.Error)
             Application.Log.WriteException(e.Exception, TraceEventType.Critical, "Unhandled Exception.")
         End Sub
+
+        ''' <summary>
+        ''' True if the exception (or one of its inner exceptions) is a network failure,
+        ''' e.g. a SocketException "access forbidden" caused by a firewall or antivirus
+        ''' </summary>
+        Private Shared Function IsNetworkException(ByVal ex As Exception) As Boolean
+            Dim depth As Integer = 0
+            While ex IsNot Nothing AndAlso depth < 10
+                Select Case ex.GetType.FullName
+                    Case "System.Net.Sockets.SocketException", "System.Net.WebException", "System.Net.Http.HttpRequestException"
+                        Return True
+                End Select
+                If TypeOf ex Is AggregateException Then
+                    For Each inner As Exception In DirectCast(ex, AggregateException).InnerExceptions
+                        If IsNetworkException(inner) Then Return True
+                    Next
+                End If
+                ex = ex.InnerException
+                depth += 1
+            End While
+            Return False
+        End Function
 
 #End Region 'Methods
 
