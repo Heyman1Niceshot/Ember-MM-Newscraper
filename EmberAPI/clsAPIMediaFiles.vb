@@ -351,6 +351,13 @@ Public Class MediaFiles
     ''' <param name="mediafile">media file container</param>
     ''' <remarks></remarks>
     Public Sub LoadFromWeb(ByVal mediaFile As MediaContainers.MediaFile)
+        'YouTube streams (and plain YouTube links) are downloaded with yt-dlp
+        If YouTube.YtDlp.IsStreamUrl(mediaFile.UrlVideoStream) OrElse YouTube.YtDlp.IsStreamUrl(mediaFile.UrlAudioStream) OrElse
+            (mediaFile.UrlVideoStreamSpecified AndAlso YouTube.UrlUtils.IsYouTubeUrl(mediaFile.UrlVideoStream)) OrElse
+            (Not mediaFile.UrlVideoStreamSpecified AndAlso mediaFile.UrlAudioStreamSpecified AndAlso YouTube.UrlUtils.IsYouTubeUrl(mediaFile.UrlAudioStream)) Then
+            LoadFromYtDlp(mediaFile.UrlVideoStream, mediaFile.UrlAudioStream)
+            Return
+        End If
         If mediaFile.UrlVideoStreamSpecified Then
             Dim WebPage As New HTTP
             Dim tmpPath As String = Path.Combine(Master.TempPath, "DashMediaFile")
@@ -432,6 +439,10 @@ Public Class MediaFiles
     ''' <remarks></remarks>
     Public Sub LoadFromWeb(ByVal url As String)
         If String.IsNullOrEmpty(url) Then Return
+        If YouTube.YtDlp.IsStreamUrl(url) OrElse YouTube.UrlUtils.IsYouTubeUrl(url) Then
+            LoadFromYtDlp(String.Empty, url)
+            Return
+        End If
 
         Dim WebPage As New HTTP
         Dim tURL As String = String.Empty
@@ -455,6 +466,49 @@ Public Class MediaFiles
             _Logger.Error(ex, New StackFrame().GetMethod().Name & Convert.ToChar(System.Windows.Forms.Keys.Tab) & "<" & url & ">")
         End Try
         RemoveHandler WebPage.ProgressUpdated, AddressOf DownloadProgressUpdated
+    End Sub
+
+    ''' <summary>
+    ''' Downloads a YouTube video and/or audio stream with yt-dlp and loads the result
+    ''' </summary>
+    ''' <param name="videoUrl">video stream URL (YouTube.YtDlp.BuildStreamUrl) or a plain YouTube link, can be empty</param>
+    ''' <param name="audioUrl">audio stream URL (YouTube.YtDlp.BuildStreamUrl) or a plain YouTube link, can be empty</param>
+    Private Sub LoadFromYtDlp(ByVal videoUrl As String, ByVal audioUrl As String)
+        Dim strWatchUrl As String = String.Empty
+        Dim strVideoFormat As String = String.Empty
+        Dim strAudioFormat As String = String.Empty
+        Dim strAudioWatchUrl As String = String.Empty
+
+        If Not String.IsNullOrEmpty(videoUrl) AndAlso Not YouTube.YtDlp.SplitStreamUrl(videoUrl, strWatchUrl, strVideoFormat) Then
+            strWatchUrl = videoUrl
+        End If
+        If Not String.IsNullOrEmpty(audioUrl) Then
+            If Not YouTube.YtDlp.SplitStreamUrl(audioUrl, strAudioWatchUrl, strAudioFormat) Then strAudioWatchUrl = audioUrl
+            If String.IsNullOrEmpty(strWatchUrl) Then strWatchUrl = strAudioWatchUrl
+        End If
+
+        Dim strFormat As String
+        If Not String.IsNullOrEmpty(strVideoFormat) AndAlso Not String.IsNullOrEmpty(strAudioFormat) Then
+            strFormat = String.Concat(strVideoFormat, "+", strAudioFormat)
+        ElseIf Not String.IsNullOrEmpty(strVideoFormat) Then
+            strFormat = strVideoFormat
+        ElseIf Not String.IsNullOrEmpty(strAudioFormat) Then
+            strFormat = strAudioFormat
+        ElseIf String.IsNullOrEmpty(videoUrl) Then
+            'theme from a plain YouTube link
+            strFormat = "bestaudio[ext=m4a]/bestaudio"
+        Else
+            'trailer from a plain YouTube link
+            strFormat = "bestvideo[height<=1080]+bestaudio/best"
+        End If
+
+        RaiseEvent ProgressUpdated(-1, "Downloading from YouTube (yt-dlp)...")
+        Dim strFile As String = YouTube.YtDlp.Download(strWatchUrl, strFormat, Path.Combine(Master.TempPath, "DashMediaFile"))
+        If Not String.IsNullOrEmpty(strFile) AndAlso File.Exists(strFile) Then
+            LoadFromFile(strFile)
+        Else
+            _Logger.Warn(String.Format("MediaFile NOT downloaded with yt-dlp: {0} [{1}]", strWatchUrl, strFormat))
+        End If
     End Sub
 
     Public Function Save_Movie(ByVal tDBElement As Database.DBElement, ByVal type As Enums.ModifierType) As String

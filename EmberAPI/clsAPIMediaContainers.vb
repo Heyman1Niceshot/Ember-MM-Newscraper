@@ -992,11 +992,11 @@ Namespace MediaContainers
                 If videoStream IsNot Nothing AndAlso audioStream IsNot Nothing Then
                     'video is adpative and can't be stored as single URL because the video and audio streams are separated
                 ElseIf videoStream IsNot Nothing Then
-                    'set video stream URL as UrlForNfo
-                    nVariant.UrlForNfo = videoStream.StreamUrl
+                    'set video stream URL as UrlForNfo (not for yt-dlp streams: the YouTube page URL is kept instead)
+                    If Not YouTube.YtDlp.IsStreamUrl(videoStream.StreamUrl) Then nVariant.UrlForNfo = videoStream.StreamUrl
                 ElseIf audioStream IsNot Nothing Then
-                    'set audio stream URL as UrlForNfo
-                    nVariant.UrlForNfo = audioStream.StreamUrl
+                    'set audio stream URL as UrlForNfo (not for yt-dlp streams: the YouTube page URL is kept instead)
+                    If Not YouTube.YtDlp.IsStreamUrl(audioStream.StreamUrl) Then nVariant.UrlForNfo = audioStream.StreamUrl
                 End If
 
                 Return nVariant
