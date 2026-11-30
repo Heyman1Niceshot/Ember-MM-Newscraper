@@ -34,6 +34,10 @@ Public Class frmSettingsHolder
 
 #Region "Fields"
 
+    Friend txtPin As New TextBox
+    Private lblPin As New Label
+    Private WithEvents btnTestKey As New Button
+
 #End Region 'Fields
 
 #Region "Properties"
@@ -45,6 +49,89 @@ Public Class frmSettingsHolder
     Public Sub New()
         InitializeComponent()
         SetUp()
+        SetUpApiKey()
+    End Sub
+
+    'TheTVDB API v4 needs the user's own key (+ maybe a PIN): show key and PIN fields with step-by-step help
+    Private Sub SetUpApiKey()
+        For Each cControl As Control In New Control() {lblApiKey, txtApiKey, btnUnlockAPI, lblEMMAPI, pbApiKeyInfo, chkFallBackEng}
+            tblScraperOpts.Controls.Remove(cControl)
+        Next
+        btnUnlockAPI.Visible = False
+        lblEMMAPI.Visible = False
+        txtApiKey.Enabled = True
+
+        Dim fntRegular As New Font("Segoe UI", 8.25!, FontStyle.Regular)
+
+        lblApiKey.Text = "API Key (required):"
+        lblPin.Text = "PIN (only if needed):"
+        lblPin.AutoSize = True
+        lblPin.Anchor = AnchorStyles.Left
+        lblPin.Font = fntRegular
+        txtPin.Size = txtApiKey.Size
+        txtPin.Anchor = AnchorStyles.Left
+        txtPin.Font = fntRegular
+        AddHandler txtPin.TextChanged, AddressOf SettingsChanged
+        btnTestKey.Text = "Test key"
+        btnTestKey.AutoSize = True
+        btnTestKey.Anchor = AnchorStyles.Left
+        btnTestKey.Font = fntRegular
+        btnTestKey.UseVisualStyleBackColor = True
+
+        Dim lblHelp As New Label With {
+            .AutoSize = True,
+            .MaximumSize = New Size(410, 0),
+            .Font = fntRegular,
+            .Text = TVDBv4.Client.KeyHelpText,
+            .Margin = New Padding(3, 6, 3, 3)
+        }
+        Dim lnkHelp As New LinkLabel With {
+            .AutoSize = True,
+            .Font = fntRegular,
+            .Text = TVDBv4.Client.KeyHelpURL
+        }
+        AddHandler lnkHelp.LinkClicked, Sub(sender As Object, e As LinkLabelLinkClickedEventArgs) Functions.Launch(TVDBv4.Client.KeyHelpURL)
+
+        tblScraperOpts.SuspendLayout()
+        tblScraperOpts.RowStyles.Clear()
+        tblScraperOpts.RowCount = 5
+        For i As Integer = 0 To 4
+            tblScraperOpts.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+        Next
+        tblScraperOpts.Controls.Add(lblApiKey, 0, 0)
+        tblScraperOpts.Controls.Add(txtApiKey, 1, 0)
+        tblScraperOpts.Controls.Add(pbApiKeyInfo, 2, 0)
+        tblScraperOpts.Controls.Add(lblPin, 0, 1)
+        tblScraperOpts.Controls.Add(txtPin, 1, 1)
+        tblScraperOpts.Controls.Add(btnTestKey, 2, 1)
+        tblScraperOpts.Controls.Add(chkFallBackEng, 0, 2)
+        tblScraperOpts.SetColumnSpan(chkFallBackEng, 3)
+        tblScraperOpts.Controls.Add(lblHelp, 0, 3)
+        tblScraperOpts.SetColumnSpan(lblHelp, 4)
+        tblScraperOpts.Controls.Add(lnkHelp, 0, 4)
+        tblScraperOpts.SetColumnSpan(lnkHelp, 4)
+        tblScraperOpts.ResumeLayout(True)
+    End Sub
+
+    Private Sub btnTestKey_Click(sender As Object, e As EventArgs) Handles btnTestKey.Click
+        If String.IsNullOrEmpty(txtApiKey.Text.Trim) Then
+            MessageBox.Show(String.Concat("Please enter your TheTVDB API key first.", Environment.NewLine, Environment.NewLine, TVDBv4.Client.KeyHelpText),
+                            "TVDB", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Return
+        End If
+        Dim strResult As String
+        Cursor = Cursors.WaitCursor
+        Try
+            strResult = New TVDBv4.Client(txtApiKey.Text, txtPin.Text).TestLogin()
+        Finally
+            Cursor = Cursors.Default
+        End Try
+        If String.IsNullOrEmpty(strResult) Then
+            MessageBox.Show("The key works. Click OK or Apply in the settings window to save it.", "TVDB", MessageBoxButtons.OK, MessageBoxIcon.Information)
+        Else
+            MessageBox.Show(String.Concat(strResult, Environment.NewLine, Environment.NewLine, TVDBv4.Client.KeyHelpText),
+                            "TVDB", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+        End If
     End Sub
 
     Private Sub pbApiKeyInfo_Click(sender As Object, e As EventArgs) Handles pbApiKeyInfo.Click
@@ -161,7 +248,7 @@ Public Class frmSettingsHolder
         chkScraperShowTitle.Text = Master.eLang.GetString(21, "Title")
         gbScraperFieldsOpts.Text = Master.eLang.GetString(791, "Scraper Fields - Scraper specific")
         gbScraperOpts.Text = Master.eLang.GetString(1186, "Scraper Options")
-        lblApiKey.Text = String.Concat(Master.eLang.GetString(932, "TVDB API Key"), ":")
+        lblApiKey.Text = "API Key (required):"
         lblEMMAPI.Text = Master.eLang.GetString(1189, "Ember Media Manager Embedded API Key")
         lblInfoBottom.Text = String.Format(Master.eLang.GetString(790, "These settings are specific to this module.{0}Please refer to the global settings for more options."), Environment.NewLine)
         lblScraperOrder.Text = Master.eLang.GetString(168, "Scrape Order")

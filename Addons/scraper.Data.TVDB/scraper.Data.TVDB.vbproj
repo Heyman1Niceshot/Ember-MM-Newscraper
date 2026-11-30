@@ -122,8 +122,8 @@
     <Reference Include="System.Core" />
     <Reference Include="System.Xml.Linq" />
     <Reference Include="System.Data.DataSetExtensions" />
-    <Reference Include="TVDB">
-      <HintPath>..\..\TVDB.dll</HintPath>
+    <Reference Include="Newtonsoft.Json, Version=13.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed, processorArchitecture=MSIL">
+      <HintPath>..\..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll</HintPath>
     </Reference>
   </ItemGroup>
   <ItemGroup>
@@ -162,6 +162,7 @@
       <DesignTimeSharedInput>True</DesignTimeSharedInput>
     </Compile>
     <Compile Include="Scraper\clsScrapeTVDB.vb" />
+    <Compile Include="Scraper\clsTVDBv4Client.vb" />
     <Compile Include="Scraper\dlgTVDBSearchResults.Designer.vb">
       <DependentUpon>dlgTVDBSearchResults.vb</DependentUpon>
     </Compile>

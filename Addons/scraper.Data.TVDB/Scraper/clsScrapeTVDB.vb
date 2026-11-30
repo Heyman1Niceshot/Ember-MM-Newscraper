@@ -20,7 +20,8 @@
 
 Imports EmberAPI
 Imports NLog
-Imports System.IO
+Imports Newtonsoft.Json.Linq
+Imports ScraperModule.TVDBv4
 
 Namespace TVDBs
 
@@ -34,6 +35,9 @@ Namespace TVDBs
 
     End Class
 
+    ''' <summary>
+    ''' TV show scraper for TheTVDB API v4. Needs the user's own API key (and maybe a subscriber PIN).
+    ''' </summary>
     Public Class Scraper
 
 #Region "Fields"
@@ -43,23 +47,17 @@ Namespace TVDBs
         Friend WithEvents bwTVDB As New ComponentModel.BackgroundWorker
 
         Private _SpecialSettings As TVDB_Data.SpecialSettings
+        Private _Client As Client
+        Private _Language As String
         Private _PosterUrl As String
-        Private _TVDBApi As TVDB.Web.WebInterface
-        Private _TVDBMirror As TVDB.Model.Mirror
-
 
 #End Region 'Fields
 
 #Region "Enumerations"
 
         Private Enum SearchType
-            Movies = 0
-            Details = 1
-            SearchDetails_Movie = 2
-            MovieSets = 3
-            SearchDetails_MovieSet = 4
-            TVShows = 5
-            SearchDetails_TVShow = 6
+            TVShows = 0
+            SearchDetails_TVShow = 1
         End Enum
 
 #End Region 'Enumerations
@@ -75,16 +73,9 @@ Namespace TVDBs
 #Region "Methods"
 
         Public Sub New(ByVal Settings As TVDB_Data.SpecialSettings)
-            Try
-                _SpecialSettings = Settings
-
-                If Not Directory.Exists(Path.Combine(Master.TempPath, "Shows")) Then Directory.CreateDirectory(Path.Combine(Master.TempPath, "Shows"))
-                _TVDBApi = New TVDB.Web.WebInterface(_SpecialSettings.APIKey, Path.Combine(Master.TempPath, "Shows"))
-                _TVDBMirror = New TVDB.Model.Mirror With {.Address = "http://thetvdb.com", .ContainsBannerFile = True, .ContainsXmlFile = True, .ContainsZipFile = False}
-
-            Catch ex As Exception
-                _Logger.Error(ex, New StackFrame().GetMethod().Name)
-            End Try
+            _SpecialSettings = Settings
+            _Client = New Client(Settings.APIKey, Settings.PIN)
+            _Language = Client.ToTVDBLanguage(Settings.Language)
         End Sub
 
         Public Sub CancelAsync()
@@ -96,8 +87,11 @@ Namespace TVDBs
             End While
         End Sub
 
+#Region "Search"
+
         Public Function GetSearchTVShowInfo(ByVal sShowName As String, ByRef oDBTV As Database.DBElement, ByVal iType As Enums.ScrapeType, ByRef ScrapeModifiers As Structures.ScrapeModifiers, ByRef FilteredOptions As Structures.ScrapeOptions) As MediaContainers.TVShow
             Dim r As SearchResults = SearchTVShowByName(sShowName)
+            If r Is Nothing Then Return Nothing
 
             Select Case iType
                 Case Enums.ScrapeType.AllAsk, Enums.ScrapeType.FilterAsk, Enums.ScrapeType.MarkedAsk, Enums.ScrapeType.MissingAsk, Enums.ScrapeType.NewAsk, Enums.ScrapeType.SelectedAsk, Enums.ScrapeType.SingleField
@@ -130,468 +124,475 @@ Namespace TVDBs
         Private Function SearchTVShowByName(ByVal sShow As String) As SearchResults
             If String.IsNullOrEmpty(sShow) Then Return New SearchResults
             Dim R As New SearchResults
-            Dim Shows As List(Of TVDB.Model.Series)
 
-            Shows = _TVDBApi.GetSeriesByName(sShow, _SpecialSettings.Language, _TVDBMirror).Result
-            If Shows Is Nothing Then
-                Return Nothing
-            End If
+            Dim jResults As JArray = TryCast(_Client.GetData(String.Concat("/search?type=series&query=", Uri.EscapeDataString(sShow))), JArray)
+            If jResults Is Nothing Then Return R
 
-            If Shows.Count > 0 Then
-                Dim strTitle As String = String.Empty
-                Dim strPremiered As String = String.Empty
-                For Each aShow In Shows
-                    If aShow.Name IsNot Nothing AndAlso Not String.IsNullOrEmpty(aShow.Name) Then
-                        strTitle = aShow.Name
-                        If Not String.IsNullOrEmpty(aShow.FirstAired.ToString) Then
-                            strPremiered = aShow.FirstAired.Year.ToString
-                        End If
-                        R.Matches.Add(New MediaContainers.TVShow With {
-                                      .Premiered = strPremiered,
-                                      .Title = strTitle,
-                                      .UniqueIDs = New MediaContainers.UniqueidContainer(Enums.ContentType.TVShow) With {.TVDbId = aShow.Id}
-                                      })
-                    End If
-                Next
-            End If
+            For Each jResult As JToken In jResults
+                Dim iID As Integer = Client.GetInt(jResult("tvdb_id"))
+                If iID < 1 Then
+                    'some results only carry "series-12345" in "id"
+                    Dim strId As String = Client.GetString(jResult("id"))
+                    If strId.StartsWith("series-") Then Integer.TryParse(strId.Substring(7), iID)
+                End If
+                If iID < 1 Then Continue For
+
+                Dim strTitle As String = Client.GetString(jResult.SelectToken(String.Concat("translations.", _Language)))
+                If String.IsNullOrEmpty(strTitle) Then strTitle = Client.GetString(jResult("name"))
+                If String.IsNullOrEmpty(strTitle) Then Continue For
+
+                Dim nShow As New MediaContainers.TVShow With {
+                    .Premiered = Client.GetString(jResult("year")),
+                    .Title = strTitle
+                }
+                nShow.UniqueIDs.TVDbId = iID
+                R.Matches.Add(nShow)
+            Next
 
             Return R
         End Function
-        ''' <summary>
-        ''' Workaround to fix the theTVDB bug
-        ''' </summary>
-        ''' <param name="tvdbID"></param>
-        ''' <returns></returns>
-        ''' <remarks></remarks>
-        Private Async Function GetFullSeriesById(ByVal tvdbID As Integer, Optional overwriteLanguage As String = "") As Task(Of TVDB.Model.SeriesDetails)
-            Dim strLanguage As String = String.Empty
-            If Not String.IsNullOrEmpty(overwriteLanguage) Then
-                strLanguage = overwriteLanguage
-            Else
-                strLanguage = _SpecialSettings.Language
-            End If
-            Return Await _TVDBApi.GetFullSeriesById(tvdbID, strLanguage, _TVDBMirror)
+
+        Public Function GetTVDBbyIMDB(ByVal imdbId As String) As Integer
+            If String.IsNullOrEmpty(imdbId) Then Return -1
+            Dim jResults As JArray = TryCast(_Client.GetData(String.Concat("/search/remoteid/", Uri.EscapeDataString(imdbId))), JArray)
+            If jResults Is Nothing Then Return -1
+            For Each jResult As JToken In jResults
+                Dim iID As Integer = Client.GetInt(jResult.SelectToken("series.id"))
+                If iID > 0 Then Return iID
+            Next
+            Return -1
         End Function
+
+#End Region 'Search
+
+#Region "TV Show"
+
         ''' <summary>
-        ''' 
+        ''' Scrapes a TV show
         ''' </summary>
-        ''' <param name="imdbIdOrTvdbId">TVDB ID</param>
-        ''' <param name="GetPoster"></param>
-        ''' <param name="FilteredOptions"></param>
-        ''' <returns></returns>
-        ''' <remarks></remarks>
+        ''' <param name="imdbIdOrTvdbId">TVDB ID, or an IMDB ID starting with "tt"</param>
         Public Function GetTVShowInfo(ByVal imdbIdOrTvdbId As String, ByVal ScrapeModifiers As Structures.ScrapeModifiers, ByVal FilteredOptions As Structures.ScrapeOptions, ByVal GetPoster As Boolean) As MediaContainers.TVShow
             If String.IsNullOrEmpty(imdbIdOrTvdbId) OrElse imdbIdOrTvdbId.Length < 2 Then Return Nothing
 
-            Dim nTVShow As New MediaContainers.TVShow
             Dim intTvdbId As Integer = -1
+            If imdbIdOrTvdbId.StartsWith("tt") Then
+                intTvdbId = GetTVDBbyIMDB(imdbIdOrTvdbId)
+            ElseIf Not Integer.TryParse(imdbIdOrTvdbId, intTvdbId) Then
+                intTvdbId = -1
+            End If
+            If intTvdbId < 1 Then Return Nothing
 
             If bwTVDB.CancellationPending Then Return Nothing
 
-            If imdbIdOrTvdbId.StartsWith("tt") Then
-                intTvdbId = GetTVDBbyIMDB(imdbIdOrTvdbId)
-            ElseIf Integer.TryParse(imdbIdOrTvdbId, 0) Then
-                intTvdbId = CInt(imdbIdOrTvdbId)
-            End If
-
-            If intTvdbId = -1 Then Return Nothing
-
-            Dim APIResult As Task(Of TVDB.Model.SeriesDetails) = Task.Run(Function() GetFullSeriesById(intTvdbId))
-            If APIResult Is Nothing OrElse APIResult.Result Is Nothing Then
+            Dim bNeedCharacters As Boolean = FilteredOptions.bMainActors OrElse FilteredOptions.bEpisodeActors
+            Dim jSeries As JToken = _Client.GetData(String.Format("/series/{0}/extended?meta=translations&short={1}", intTvdbId, If(bNeedCharacters, "false", "true")))
+            If jSeries Is Nothing Then
+                _Logger.Warn(String.Format("[TVDB] [GetTVShowInfo] No data for TVDB ID {0}", intTvdbId))
                 Return Nothing
             End If
-            Dim TVShowInfo = APIResult.Result
 
+            Dim nTVShow As New MediaContainers.TVShow
             nTVShow.Scrapersource = "TVDB"
-            nTVShow.UniqueIDs.TVDbId = TVShowInfo.Series.Id
-            nTVShow.UniqueIDs.IMDbId = TVShowInfo.Series.IMDBId
+            nTVShow.UniqueIDs.TVDbId = intTvdbId
+            AddRemoteIds(nTVShow.UniqueIDs, jSeries("remoteIds"))
+
+            Dim lstActors As List(Of MediaContainers.Person) = GetActors(jSeries("characters"))
+            Dim strOriginalLanguage As String = Client.GetString(jSeries("originalLanguage"))
 
             'Actors
             If FilteredOptions.bMainActors Then
-                If TVShowInfo.Actors IsNot Nothing Then
-                    For Each aCast As TVDB.Model.Actor In TVShowInfo.Actors.Where(Function(f) f.Name IsNot Nothing AndAlso f.Role IsNot Nothing).OrderBy(Function(f) f.SortOrder)
-                        nTVShow.Actors.Add(New MediaContainers.Person With {
-                                           .Name = aCast.Name,
-                                           .Order = aCast.SortOrder,
-                                           .Role = aCast.Role,
-                                           .URLOriginal = If(Not String.IsNullOrEmpty(aCast.ImagePath), String.Format("{0}/banners/{1}", _TVDBMirror.Address, aCast.ImagePath), String.Empty),
-                                           .TVDB = CStr(aCast.Id)
-                                           })
-                    Next
-                End If
+                nTVShow.Actors.AddRange(lstActors)
             End If
-
-            If bwTVDB.CancellationPending Then Return Nothing
 
             'EpisodeGuideURL
             If FilteredOptions.bMainEpisodeGuide Then
-                nTVShow.EpisodeGuide.URL = String.Concat(_TVDBMirror.Address, "/api/", _SpecialSettings.APIKey, "/series/", TVShowInfo.Series.Id, "/all/", TVShowInfo.Language, ".zip")
+                nTVShow.EpisodeGuide.URL = String.Format("{0}/series/{1}/episodes/default/{2}", Client.ApiBase, intTvdbId, _Language)
             End If
-
-            If bwTVDB.CancellationPending Then Return Nothing
 
             'Genres
             If FilteredOptions.bMainGenres Then
-                Dim aGenres As List(Of String) = Nothing
-                If TVShowInfo.Series.Genre IsNot Nothing Then
-                    aGenres = TVShowInfo.Series.Genre.Split(CChar(",")).ToList
-                End If
-
-                If aGenres IsNot Nothing Then
-                    For Each tGenre As String In aGenres
-                        nTVShow.Genres.Add(tGenre.Trim)
+                Dim jGenres As JArray = TryCast(jSeries("genres"), JArray)
+                If jGenres IsNot Nothing Then
+                    For Each jGenre As JToken In jGenres
+                        Dim strGenre As String = Client.GetString(jGenre("name"))
+                        If Not String.IsNullOrEmpty(strGenre) Then nTVShow.Genres.Add(strGenre)
                     Next
                 End If
             End If
 
-            If bwTVDB.CancellationPending Then Return Nothing
-
-            'MPAA
+            'MPAA (prefer the US rating, like the old TVDB API did)
             If FilteredOptions.bMainMPAA Then
-                nTVShow.MPAA = TVShowInfo.Series.ContentRating
+                Dim jRatings As JArray = TryCast(jSeries("contentRatings"), JArray)
+                If jRatings IsNot Nothing AndAlso jRatings.Count > 0 Then
+                    Dim jRating As JToken = jRatings.FirstOrDefault(Function(f) Client.GetString(f("country")).Equals("usa", StringComparison.OrdinalIgnoreCase))
+                    If jRating Is Nothing Then jRating = jRatings(0)
+                    nTVShow.MPAA = Client.GetString(jRating("name"))
+                End If
             End If
-
-            If bwTVDB.CancellationPending Then Return Nothing
 
             'Plot
             If FilteredOptions.bMainPlot Then
-                If TVShowInfo.Series.Overview IsNot Nothing AndAlso Not String.IsNullOrEmpty(TVShowInfo.Series.Overview) Then
-                    nTVShow.Plot = TVShowInfo.Series.Overview
-                ElseIf _SpecialSettings.FallBackEng Then
-                    'looks like TVDb does an auto fallback to EN, so this is only used as backup
-                    Dim intTVShowId = TVShowInfo.Series.Id
-                    Dim APIResultEN As Task(Of TVDB.Model.SeriesDetails) = Task.Run(Function() GetFullSeriesById(intTVShowId, "en"))
-                    If APIResultEN IsNot Nothing AndAlso APIResultEN.Result IsNot Nothing AndAlso
-                        APIResultEN.Result.Series.Overview IsNot Nothing AndAlso Not String.IsNullOrEmpty(APIResultEN.Result.Series.Overview) Then
-                        nTVShow.Plot = APIResultEN.Result.Series.Overview
-                    End If
-                End If
+                nTVShow.Plot = PickText(jSeries.SelectToken("translations.overviewTranslations"), "overview", Client.GetString(jSeries("overview")), strOriginalLanguage)
             End If
 
-            If bwTVDB.CancellationPending Then Return Nothing
-
-            'Posters (only for SearchResult dialog, auto fallback to "en" by TVDB)
+            'Poster (only for the search results dialog)
             If GetPoster Then
-                If TVShowInfo.Series.Poster IsNot Nothing AndAlso Not String.IsNullOrEmpty(TVShowInfo.Series.Poster) Then
-                    _PosterUrl = String.Concat(_TVDBMirror.Address, "/banners/", TVShowInfo.Series.Poster)
-                Else
-                    _PosterUrl = String.Empty
-                End If
+                _PosterUrl = Client.ImageURL(Client.GetString(jSeries("image")))
             End If
-
-            If bwTVDB.CancellationPending Then Return Nothing
 
             'Premiered
             If FilteredOptions.bMainPremiered Then
-                If Not TVShowInfo.Series.FirstAired = Date.MinValue Then
-                    'always save date in same date format not depending on users language setting!
-                    nTVShow.Premiered = TVShowInfo.Series.FirstAired.ToString("yyyy-MM-dd")
-                End If
+                nTVShow.Premiered = Client.GetString(jSeries("firstAired"))
             End If
 
-            If bwTVDB.CancellationPending Then Return Nothing
-
-            'Rating
-            If FilteredOptions.bMainRating Then
-                nTVShow.Ratings.Add(New MediaContainers.RatingDetails With {
-                                    .Max = 10,
-                                    .Type = "tvdb",
-                                    .Value = TVShowInfo.Series.Rating,
-                                    .Votes = TVShowInfo.Series.RatingCount
-                                    })
-            End If
-
-            If bwTVDB.CancellationPending Then Return Nothing
+            'Rating: TVDB v4 has no user ratings anymore ("score" is a popularity value)
 
             'Runtime
             If FilteredOptions.bMainRuntime Then
-                nTVShow.Runtime = CStr(TVShowInfo.Series.Runtime)
+                Dim iRuntime As Integer = Client.GetInt(jSeries("averageRuntime"))
+                If iRuntime > 0 Then nTVShow.Runtime = iRuntime.ToString
             End If
-
-            If bwTVDB.CancellationPending Then Return Nothing
 
             'Status
             If FilteredOptions.bMainStatus Then
-                nTVShow.Status = TVShowInfo.Series.Status
+                nTVShow.Status = Client.GetString(jSeries.SelectToken("status.name"))
             End If
-
-            If bwTVDB.CancellationPending Then Return Nothing
 
             'Studios
             If FilteredOptions.bMainStudios Then
-                nTVShow.Studios.Add(TVShowInfo.Series.Network)
+                Dim strNetwork As String = Client.GetString(jSeries.SelectToken("originalNetwork.name"))
+                If String.IsNullOrEmpty(strNetwork) Then strNetwork = Client.GetString(jSeries.SelectToken("latestNetwork.name"))
+                If Not String.IsNullOrEmpty(strNetwork) Then nTVShow.Studios.Add(strNetwork)
             End If
-
-            If bwTVDB.CancellationPending Then Return Nothing
 
             'Title
             If FilteredOptions.bMainTitle Then
-                nTVShow.Title = TVShowInfo.Series.Name
+                nTVShow.Title = PickText(jSeries.SelectToken("translations.nameTranslations"), "name", Client.GetString(jSeries("name")), String.Empty)
             End If
 
             If bwTVDB.CancellationPending Then Return Nothing
 
             'Seasons and Episodes
-            For Each aEpisode As TVDB.Model.Episode In TVShowInfo.Series.Episodes
-                If ScrapeModifiers.withSeasons Then
-                    'check if we have already saved season information for this scraped season
-                    Dim lSeasonList = nTVShow.KnownSeasons.Where(Function(f) f.Season = aEpisode.SeasonNumber)
+            If ScrapeModifiers.withSeasons OrElse ScrapeModifiers.withEpisodes Then
+                Dim lstEpisodes As List(Of EpisodeEntry) = GetEpisodeList(intTvdbId, strOriginalLanguage)
 
-                    If lSeasonList.Count = 0 Then
-                        nTVShow.KnownSeasons.Add(New MediaContainers.SeasonDetails With {
-                                                 .Season = aEpisode.SeasonNumber,
-                                                 .UniqueIDs = New MediaContainers.UniqueidContainer(Enums.ContentType.TVSeason) With {.TVDbId = aEpisode.SeasonId}
-                                                 })
+                If ScrapeModifiers.withEpisodes AndAlso (FilteredOptions.bEpisodeDirectors OrElse FilteredOptions.bEpisodeCredits OrElse FilteredOptions.bEpisodeGuestStars) Then
+                    'directors, writers and guest stars are only in the extended episode records
+                    Parallel.ForEach(lstEpisodes, New ParallelOptions With {.MaxDegreeOfParallelism = 6},
+                                     Sub(aEpisode As EpisodeEntry)
+                                         aEpisode.Extended = _Client.GetData(String.Format("/episodes/{0}/extended", aEpisode.Id))
+                                     End Sub)
+                End If
+
+                For Each aEpisode As EpisodeEntry In lstEpisodes.OrderBy(Function(f) f.Season).ThenBy(Function(f) f.Episode)
+                    If ScrapeModifiers.withSeasons Then
+                        If Not nTVShow.KnownSeasons.Any(Function(f) f.Season = aEpisode.Season) Then
+                            Dim nSeason As New MediaContainers.SeasonDetails With {.Season = aEpisode.Season}
+                            If aEpisode.SeasonId > 0 Then nSeason.UniqueIDs.TVDbId = aEpisode.SeasonId
+                            nTVShow.KnownSeasons.Add(nSeason)
+                        End If
                     End If
-                End If
-
-                If ScrapeModifiers.withEpisodes Then
-                    Dim nEpisode As MediaContainers.EpisodeDetails = GetTVEpisodeInfo(aEpisode, TVShowInfo, FilteredOptions)
-                    nTVShow.KnownEpisodes.Add(nEpisode)
-                End If
-            Next
+                    If ScrapeModifiers.withEpisodes Then
+                        nTVShow.KnownEpisodes.Add(BuildEpisode(aEpisode, lstActors, FilteredOptions))
+                    End If
+                Next
+            End If
 
             Return nTVShow
         End Function
 
+        Private Function GetActors(ByVal jCharacters As JToken) As List(Of MediaContainers.Person)
+            Dim lstActors As New List(Of MediaContainers.Person)
+            Dim jArray As JArray = TryCast(jCharacters, JArray)
+            If jArray Is Nothing Then Return lstActors
+
+            For Each jCharacter As JToken In jArray.Where(Function(f) Client.GetString(f("peopleType")).Equals("Actor", StringComparison.OrdinalIgnoreCase)).OrderBy(Function(f) Client.GetInt(f("sort")))
+                Dim strName As String = Client.GetString(jCharacter("personName"))
+                If String.IsNullOrEmpty(strName) Then Continue For
+                Dim strImage As String = Client.GetString(jCharacter("personImgURL"))
+                If String.IsNullOrEmpty(strImage) Then strImage = Client.GetString(jCharacter("image"))
+                lstActors.Add(New MediaContainers.Person With {
+                              .Name = strName,
+                              .Order = lstActors.Count,
+                              .Role = Client.GetString(jCharacter("name")),
+                              .URLOriginal = Client.ImageURL(strImage),
+                              .TVDB = Client.GetString(jCharacter("peopleId"))
+                              })
+            Next
+            Return lstActors
+        End Function
+
+        Private Sub AddRemoteIds(ByVal UniqueIDs As MediaContainers.UniqueidContainer, ByVal jRemoteIds As JToken)
+            Dim jArray As JArray = TryCast(jRemoteIds, JArray)
+            If jArray Is Nothing Then Return
+            For Each jRemoteId As JToken In jArray
+                Dim strSource As String = Client.GetString(jRemoteId("sourceName"))
+                Dim strId As String = Client.GetString(jRemoteId("id"))
+                If String.IsNullOrEmpty(strId) Then Continue For
+                If strSource.Equals("IMDB", StringComparison.OrdinalIgnoreCase) AndAlso strId.StartsWith("tt") Then
+                    UniqueIDs.IMDbId = strId
+                ElseIf strSource.StartsWith("TheMovieDB", StringComparison.OrdinalIgnoreCase) Then
+                    Dim iTMDbId As Integer
+                    If Integer.TryParse(strId, iTMDbId) AndAlso iTMDbId > 0 Then UniqueIDs.TMDbId = iTMDbId
+                End If
+            Next
+        End Sub
+
+        ''' <summary>
+        ''' Picks a text in the scrape language, then (if enabled) in English, then the untranslated text
+        ''' </summary>
+        ''' <param name="strOriginalLanguage">if set, the untranslated text is only used when it is in the scrape language or English fallback is on</param>
+        Private Function PickText(ByVal jTranslations As JToken, ByVal strField As String, ByVal strUntranslated As String, ByVal strOriginalLanguage As String) As String
+            Dim strText As String = Client.GetTranslation(jTranslations, strField, _Language)
+            If Not String.IsNullOrEmpty(strText) Then Return strText
+            If _SpecialSettings.FallBackEng Then
+                strText = Client.GetTranslation(jTranslations, strField, "eng")
+                If Not String.IsNullOrEmpty(strText) Then Return strText
+            End If
+            If String.IsNullOrEmpty(strOriginalLanguage) OrElse _SpecialSettings.FallBackEng OrElse strOriginalLanguage.Equals(_Language, StringComparison.OrdinalIgnoreCase) Then
+                Return strUntranslated
+            End If
+            Return String.Empty
+        End Function
+
+#End Region 'TV Show
+
+#Region "Episodes"
+
         Public Function GetTVEpisodeInfo(ByVal tvdbID As Integer, ByVal SeasonNumber As Integer, ByVal EpisodeNumber As Integer, ByVal tEpisodeOrdering As Enums.EpisodeOrdering, ByRef FilteredOptions As Structures.ScrapeOptions) As MediaContainers.EpisodeDetails
             Try
-                Dim APIResult As Task(Of TVDB.Model.SeriesDetails) = Task.Run(Function() GetFullSeriesById(tvdbID))
-                If APIResult Is Nothing OrElse APIResult.Result Is Nothing Then
-                    Return Nothing
-                End If
-                Dim TVShowInfo = APIResult.Result
+                Dim lstEpisodes As List(Of EpisodeEntry) = GetEpisodeList(tvdbID, Nothing)
+                If lstEpisodes Is Nothing OrElse lstEpisodes.Count = 0 Then Return Nothing
 
-                Dim EpisodeInfo As TVDB.Model.Episode = Nothing
-
+                Dim EpisodeInfo As EpisodeEntry = Nothing
                 Select Case tEpisodeOrdering
                     Case Enums.EpisodeOrdering.Absolute
-                        EpisodeInfo = TVShowInfo.Series.Episodes.FirstOrDefault(Function(f) f.AbsoluteNumber = EpisodeNumber)
+                        EpisodeInfo = lstEpisodes.FirstOrDefault(Function(f) f.Absolute = EpisodeNumber)
                     Case Enums.EpisodeOrdering.DVD
-                        EpisodeInfo = TVShowInfo.Series.Episodes.FirstOrDefault(Function(f) f.DVDEpisodeNumber = EpisodeNumber AndAlso f.DVDSeason = SeasonNumber)
-                    Case Enums.EpisodeOrdering.Standard
-                        EpisodeInfo = TVShowInfo.Series.Episodes.FirstOrDefault(Function(f) f.Number = EpisodeNumber AndAlso f.SeasonNumber = SeasonNumber)
+                        EpisodeInfo = lstEpisodes.FirstOrDefault(Function(f) f.EpisodeDVD = EpisodeNumber AndAlso f.SeasonDVD = SeasonNumber)
+                    Case Else
+                        EpisodeInfo = lstEpisodes.FirstOrDefault(Function(f) f.Episode = EpisodeNumber AndAlso f.Season = SeasonNumber)
                 End Select
 
-                If Not EpisodeInfo Is Nothing Then
-                    Dim nEpisode As MediaContainers.EpisodeDetails = GetTVEpisodeInfo(EpisodeInfo, TVShowInfo, FilteredOptions)
-                    Return nEpisode
-                Else
-                    Return Nothing
-                End If
+                If EpisodeInfo Is Nothing Then Return Nothing
+                Return BuildSingleEpisode(tvdbID, EpisodeInfo, FilteredOptions)
             Catch ex As Exception
-                _Logger.Error(String.Concat("TVDB Scraper: Can't get informations for TV Show with ID: ", tvdbID))
+                _Logger.Error(ex, String.Concat("[TVDB] Can't get information for TV show with ID: ", tvdbID))
                 Return Nothing
             End Try
         End Function
 
         Public Function GetTVEpisodeInfo(ByVal tvdbId As Integer, ByVal aired As String, ByRef filteredOptions As Structures.ScrapeOptions) As MediaContainers.EpisodeDetails
-            Dim dAired As New Date
+            Dim dAired As Date
             If Not Date.TryParse(aired, dAired) Then Return Nothing
+            Dim strAired As String = dAired.ToString("yyyy-MM-dd")
 
-            Dim APIResult As Task(Of TVDB.Model.SeriesDetails) = Task.Run(Function() GetFullSeriesById(tvdbId))
-            If APIResult Is Nothing OrElse APIResult.Result Is Nothing Then
-                Return Nothing
+            Dim lstEpisodes As List(Of EpisodeEntry) = GetEpisodeList(tvdbId, Nothing)
+            If lstEpisodes Is Nothing Then Return Nothing
+
+            Dim lstMatches = lstEpisodes.Where(Function(f) f.Aired = strAired).ToList
+            If lstMatches.Count = 1 Then
+                Return BuildSingleEpisode(tvdbId, lstMatches(0), filteredOptions)
             End If
-            Dim TVShowInfo = APIResult.Result
-
-            Dim EpisodeList As IEnumerable(Of TVDB.Model.Episode) = TVShowInfo.Series.Episodes.Where(Function(f) f.FirstAired = dAired)
-            If EpisodeList IsNot Nothing AndAlso EpisodeList.Count = 1 Then
-                Dim nEpisode As MediaContainers.EpisodeDetails = GetTVEpisodeInfo(EpisodeList(0), TVShowInfo, filteredOptions)
-                Return nEpisode
-            Else
-                Return Nothing
-            End If
-
+            Return Nothing
         End Function
 
-        Public Function GetTVEpisodeInfo(ByRef EpisodeInfo As TVDB.Model.Episode, ByRef TVShowInfo As TVDB.Model.SeriesDetails, ByRef FilteredOptions As Structures.ScrapeOptions) As MediaContainers.EpisodeDetails
+        Private Function BuildSingleEpisode(ByVal tvdbId As Integer, ByVal EpisodeInfo As EpisodeEntry, ByVal FilteredOptions As Structures.ScrapeOptions) As MediaContainers.EpisodeDetails
+            Dim lstActors As New List(Of MediaContainers.Person)
+            If FilteredOptions.bEpisodeActors Then
+                Dim jSeries As JToken = _Client.GetData(String.Format("/series/{0}/extended?meta=translations&short=false", tvdbId))
+                If jSeries IsNot Nothing Then lstActors = GetActors(jSeries("characters"))
+            End If
+            EpisodeInfo.Extended = _Client.GetData(String.Format("/episodes/{0}/extended", EpisodeInfo.Id))
+            Return BuildEpisode(EpisodeInfo, lstActors, FilteredOptions)
+        End Function
+
+        ''' <summary>
+        ''' Loads all episodes of a show in aired order, with translated texts, absolute and DVD numbers
+        ''' </summary>
+        Private Function GetEpisodeList(ByVal intSeriesId As Integer, ByVal strOriginalLanguage As String) As List(Of EpisodeEntry)
+            Dim lstEpisodes As New List(Of EpisodeEntry)
+
+            If strOriginalLanguage Is Nothing Then
+                Dim jSeries As JToken = _Client.GetData(String.Format("/series/{0}", intSeriesId))
+                strOriginalLanguage = If(jSeries Is Nothing, String.Empty, Client.GetString(jSeries("originalLanguage")))
+            End If
+
+            'aired order, untranslated
+            For Each jEpisode As JToken In _Client.GetEpisodes(intSeriesId, "official", String.Empty)
+                Dim nEntry As New EpisodeEntry With {
+                    .Json = jEpisode,
+                    .Id = Client.GetInt(jEpisode("id")),
+                    .Aired = Client.GetString(jEpisode("aired")),
+                    .Season = Client.GetInt(jEpisode("seasonNumber")),
+                    .Episode = Client.GetInt(jEpisode("number")),
+                    .Absolute = Client.GetInt(jEpisode("absoluteNumber"))
+                }
+                Dim jSeasons As JArray = TryCast(jEpisode("seasons"), JArray)
+                If jSeasons IsNot Nothing Then
+                    Dim jSeason As JToken = jSeasons.FirstOrDefault(Function(f) Client.GetString(f.SelectToken("type.type")) = "official")
+                    If jSeason IsNot Nothing Then nEntry.SeasonId = Client.GetInt(jSeason("id"))
+                End If
+                If nEntry.Id > 0 AndAlso nEntry.Season > -1 AndAlso nEntry.Episode > 0 Then lstEpisodes.Add(nEntry)
+            Next
+            If lstEpisodes.Count = 0 Then Return lstEpisodes
+
+            'translated names and plots
+            Dim dicTranslated As Dictionary(Of Integer, JToken) = GetEpisodeMap(intSeriesId, _Language)
+            Dim dicEnglish As Dictionary(Of Integer, JToken) = Nothing
+            If _SpecialSettings.FallBackEng AndAlso Not _Language = "eng" Then dicEnglish = GetEpisodeMap(intSeriesId, "eng")
+            Dim bUseUntranslated As Boolean = String.IsNullOrEmpty(strOriginalLanguage) OrElse _SpecialSettings.FallBackEng OrElse strOriginalLanguage.Equals(_Language, StringComparison.OrdinalIgnoreCase)
+
+            For Each nEntry As EpisodeEntry In lstEpisodes
+                nEntry.Name = PickEpisodeText(nEntry, "name", dicTranslated, dicEnglish, bUseUntranslated)
+                nEntry.Overview = PickEpisodeText(nEntry, "overview", dicTranslated, dicEnglish, bUseUntranslated)
+            Next
+
+            'DVD order
+            Dim bHasDVDOrder As Boolean = False
+            For Each jEpisode As JToken In _Client.GetEpisodes(intSeriesId, "dvd", String.Empty)
+                Dim iId As Integer = Client.GetInt(jEpisode("id"))
+                Dim nEntry As EpisodeEntry = lstEpisodes.FirstOrDefault(Function(f) f.Id = iId)
+                Dim iSeasonDVD As Integer = Client.GetInt(jEpisode("seasonNumber"))
+                Dim iEpisodeDVD As Integer = Client.GetInt(jEpisode("number"))
+                If nEntry IsNot Nothing AndAlso iSeasonDVD > -1 AndAlso iEpisodeDVD > 0 Then
+                    nEntry.SeasonDVD = iSeasonDVD
+                    nEntry.EpisodeDVD = iEpisodeDVD
+                    bHasDVDOrder = True
+                End If
+            Next
+            If Not bHasDVDOrder Then
+                'no DVD order on TheTVDB: use the aired order (same as DVD order for most shows)
+                For Each nEntry As EpisodeEntry In lstEpisodes
+                    nEntry.SeasonDVD = nEntry.Season
+                    nEntry.EpisodeDVD = nEntry.Episode
+                Next
+            End If
+
+            Return lstEpisodes
+        End Function
+
+        Private Function GetEpisodeMap(ByVal intSeriesId As Integer, ByVal strLanguage As String) As Dictionary(Of Integer, JToken)
+            Dim dicEpisodes As New Dictionary(Of Integer, JToken)
+            For Each jEpisode As JToken In _Client.GetEpisodes(intSeriesId, "official", strLanguage)
+                Dim iId As Integer = Client.GetInt(jEpisode("id"))
+                If iId > 0 AndAlso Not dicEpisodes.ContainsKey(iId) Then dicEpisodes.Add(iId, jEpisode)
+            Next
+            Return dicEpisodes
+        End Function
+
+        Private Function PickEpisodeText(ByVal nEntry As EpisodeEntry, ByVal strField As String, ByVal dicTranslated As Dictionary(Of Integer, JToken), ByVal dicEnglish As Dictionary(Of Integer, JToken), ByVal bUseUntranslated As Boolean) As String
+            Dim jEpisode As JToken = Nothing
+            If dicTranslated IsNot Nothing AndAlso dicTranslated.TryGetValue(nEntry.Id, jEpisode) Then
+                Dim strText As String = Client.GetString(jEpisode(strField))
+                If Not String.IsNullOrEmpty(strText) Then Return strText
+            End If
+            If dicEnglish IsNot Nothing AndAlso dicEnglish.TryGetValue(nEntry.Id, jEpisode) Then
+                Dim strText As String = Client.GetString(jEpisode(strField))
+                If Not String.IsNullOrEmpty(strText) Then Return strText
+            End If
+            If bUseUntranslated Then Return Client.GetString(nEntry.Json(strField))
+            Return String.Empty
+        End Function
+
+        Private Function BuildEpisode(ByVal EpisodeInfo As EpisodeEntry, ByVal lstActors As List(Of MediaContainers.Person), ByVal FilteredOptions As Structures.ScrapeOptions) As MediaContainers.EpisodeDetails
+            Dim jEpisode As JToken = EpisodeInfo.Json
             Dim nEpisode As New MediaContainers.EpisodeDetails
+
+            nEpisode.Scrapersource = "TVDB"
 
             'IDs
             nEpisode.UniqueIDs.TVDbId = EpisodeInfo.Id
-            If EpisodeInfo.IMDBId IsNot Nothing AndAlso Not String.IsNullOrEmpty(EpisodeInfo.IMDBId) Then nEpisode.UniqueIDs.IMDbId = EpisodeInfo.IMDBId
+            If EpisodeInfo.Extended IsNot Nothing Then AddRemoteIds(nEpisode.UniqueIDs, EpisodeInfo.Extended("remoteIds"))
 
-            'Episode # Absolute
-            If Not EpisodeInfo.AbsoluteNumber = -1 Then
-                nEpisode.EpisodeAbsolute = EpisodeInfo.AbsoluteNumber
+            'Numbers
+            nEpisode.Season = EpisodeInfo.Season
+            nEpisode.Episode = EpisodeInfo.Episode
+            If EpisodeInfo.Absolute > 0 Then nEpisode.EpisodeAbsolute = EpisodeInfo.Absolute
+            If EpisodeInfo.SeasonDVD > -1 AndAlso EpisodeInfo.EpisodeDVD > 0 Then
+                nEpisode.SeasonDVD = EpisodeInfo.SeasonDVD
+                nEpisode.EpisodeDVD = EpisodeInfo.EpisodeDVD
             End If
 
-            'Episode # AirsBeforeEpisode (DisplayEpisode)
-            If Not EpisodeInfo.AirsBeforeEpisode = -1 Then
-                nEpisode.DisplayEpisode = EpisodeInfo.AirsBeforeEpisode
-            End If
-
-            'Episode # Combined
-            If Not EpisodeInfo.CombinedEpisodeNumber = -1 Then
-                nEpisode.EpisodeCombined = EpisodeInfo.CombinedEpisodeNumber
-            End If
-
-            'Episode # DVD
-            If Not EpisodeInfo.DVDEpisodeNumber = -1 Then
-                nEpisode.EpisodeDVD = EpisodeInfo.DVDEpisodeNumber
-            End If
-
-            'Episode # Standard
-            If Not EpisodeInfo.Number = -1 Then
-                nEpisode.Episode = EpisodeInfo.Number
-            End If
-
-            'Season # AirsBeforeSeason (DisplaySeason)
-            If Not EpisodeInfo.AirsBeforeSeason = -1 Then
-                nEpisode.DisplaySeason = EpisodeInfo.AirsBeforeSeason
-            End If
-
-            'Season # AirsAfterSeason (DisplaySeason, DisplayEpisode; Special handling like in Kodi)
-            If Not CDbl(EpisodeInfo.AirsAfterSeason) = -1 Then
-                nEpisode.DisplaySeason = EpisodeInfo.AirsAfterSeason
-                nEpisode.DisplayEpisode = 4096
-            End If
-
-            'Season # Combined
-            If Not EpisodeInfo.CombinedSeason = -1 Then
-                nEpisode.SeasonCombined = EpisodeInfo.CombinedSeason
-            End If
-
-            'Season # DVD
-            If Not EpisodeInfo.DVDSeason = -1 Then
-                nEpisode.SeasonDVD = EpisodeInfo.DVDSeason
-            End If
-
-            'Season # Standard
-            If Not EpisodeInfo.SeasonNumber = -1 Then
-                nEpisode.Season = EpisodeInfo.SeasonNumber
-            End If
-
-            'Actors
-            If FilteredOptions.bEpisodeActors Then
-                If TVShowInfo.Actors IsNot Nothing Then
-                    For Each aCast As TVDB.Model.Actor In TVShowInfo.Actors.Where(Function(f) f.Name IsNot Nothing AndAlso f.Role IsNot Nothing).OrderBy(Function(f) f.SortOrder)
-                        nEpisode.Actors.Add(New MediaContainers.Person With {
-                                            .Name = aCast.Name,
-                                            .Order = aCast.SortOrder,
-                                            .Role = aCast.Role,
-                                            .URLOriginal = If(Not String.IsNullOrEmpty(aCast.ImagePath), String.Format("{0}/banners/{1}", _TVDBMirror.Address, aCast.ImagePath), String.Empty),
-                                            .TVDB = CStr(aCast.Id)
-                                            })
-                    Next
+            'Specials: where they air between regular episodes (like Kodi)
+            If EpisodeInfo.Season = 0 Then
+                Dim iAirsBeforeSeason As Integer = Client.GetInt(jEpisode("airsBeforeSeason"))
+                Dim iAirsBeforeEpisode As Integer = Client.GetInt(jEpisode("airsBeforeEpisode"))
+                Dim iAirsAfterSeason As Integer = Client.GetInt(jEpisode("airsAfterSeason"))
+                If iAirsBeforeSeason > 0 Then nEpisode.DisplaySeason = iAirsBeforeSeason
+                If iAirsBeforeEpisode > 0 Then nEpisode.DisplayEpisode = iAirsBeforeEpisode
+                If iAirsAfterSeason > 0 Then
+                    nEpisode.DisplaySeason = iAirsAfterSeason
+                    nEpisode.DisplayEpisode = 4096
                 End If
             End If
 
-            'Aired 
+            'Actors (the show's main cast)
+            If FilteredOptions.bEpisodeActors AndAlso lstActors IsNot Nothing Then
+                nEpisode.Actors.AddRange(lstActors)
+            End If
+
+            'Aired
             If FilteredOptions.bEpisodeAired Then
-                If Not EpisodeInfo.FirstAired = Date.MinValue Then
-                    'always save date in same date format not depending on users language setting!
-                    nEpisode.Aired = EpisodeInfo.FirstAired.ToString("yyyy-MM-dd")
-                End If
+                nEpisode.Aired = EpisodeInfo.Aired
             End If
 
-            'Credits
-            If FilteredOptions.bEpisodeCredits Then
-                If EpisodeInfo.Writer IsNot Nothing AndAlso Not String.IsNullOrEmpty(EpisodeInfo.Writer) Then
-                    Dim CreditsList As New List(Of String)
-                    Dim charsToTrim() As Char = {"|"c, ","c}
-                    CreditsList.AddRange(EpisodeInfo.Writer.Trim(charsToTrim).Split(charsToTrim))
-                    For Each aCredits As String In CreditsList
-                        nEpisode.Credits.Add(aCredits.Trim)
+            'Credits (Writers), Directors, Guest Stars
+            If EpisodeInfo.Extended IsNot Nothing Then
+                Dim jCharacters As JArray = TryCast(EpisodeInfo.Extended("characters"), JArray)
+                If jCharacters IsNot Nothing Then
+                    For Each jCharacter As JToken In jCharacters.OrderBy(Function(f) Client.GetInt(f("sort")))
+                        Dim strName As String = Client.GetString(jCharacter("personName"))
+                        If String.IsNullOrEmpty(strName) Then Continue For
+                        Select Case Client.GetString(jCharacter("peopleType")).ToLowerInvariant
+                            Case "director"
+                                If FilteredOptions.bEpisodeDirectors AndAlso Not nEpisode.Directors.Contains(strName) Then nEpisode.Directors.Add(strName)
+                            Case "writer"
+                                If FilteredOptions.bEpisodeCredits AndAlso Not nEpisode.Credits.Contains(strName) Then nEpisode.Credits.Add(strName)
+                            Case "guest star"
+                                If FilteredOptions.bEpisodeGuestStars Then
+                                    nEpisode.GuestStars.Add(New MediaContainers.Person With {
+                                                            .Name = strName,
+                                                            .Role = Client.GetString(jCharacter("name")),
+                                                            .URLOriginal = Client.ImageURL(Client.GetString(jCharacter("personImgURL"))),
+                                                            .TVDB = Client.GetString(jCharacter("peopleId"))
+                                                            })
+                                End If
+                        End Select
                     Next
-                End If
-            End If
-
-            'Writer
-            If FilteredOptions.bEpisodeDirectors Then
-                If EpisodeInfo.Director IsNot Nothing AndAlso Not String.IsNullOrEmpty(EpisodeInfo.Director) Then
-                    Dim DirectorsList As New List(Of String)
-                    Dim charsToTrim() As Char = {"|"c, ","c}
-                    DirectorsList.AddRange(EpisodeInfo.Director.Trim(charsToTrim).Split(charsToTrim))
-                    For Each aDirector As String In DirectorsList
-                        nEpisode.Directors.Add(aDirector.Trim)
-                    Next
-                End If
-            End If
-
-            'Guest Stars
-            If FilteredOptions.bEpisodeGuestStars Then
-                If EpisodeInfo.GuestStars IsNot Nothing AndAlso Not String.IsNullOrEmpty(EpisodeInfo.GuestStars) Then
-                    nEpisode.GuestStars.AddRange(StringToListOfPerson(EpisodeInfo.GuestStars))
                 End If
             End If
 
             'Plot
             If FilteredOptions.bEpisodePlot Then
-                If EpisodeInfo.Overview IsNot Nothing Then
-                    nEpisode.Plot = EpisodeInfo.Overview
-                ElseIf _SpecialSettings.FallBackEng Then
-                    Dim intTVShowId = TVShowInfo.Series.Id
-                    Dim APIResult As Task(Of TVDB.Model.SeriesDetails) = Task.Run(Function() GetFullSeriesById(intTVShowId, "en"))
-                    If APIResult IsNot Nothing AndAlso APIResult.Result IsNot Nothing Then
-                        'find episode
-                        Dim intEpisodeId = EpisodeInfo.Id
-                        Dim nEpisodeInfoEN = APIResult.Result.Series.Episodes.FirstOrDefault(Function(f) f.Id = intEpisodeId)
-                        If nEpisodeInfoEN IsNot Nothing AndAlso Not String.IsNullOrEmpty(nEpisodeInfoEN.Overview) Then
-                            nEpisode.Plot = nEpisodeInfoEN.Overview
-                        End If
-                    End If
-                End If
+                nEpisode.Plot = EpisodeInfo.Overview
             End If
 
-            'Rating
-            If FilteredOptions.bMainRating Then
-                nEpisode.Ratings.Add(New MediaContainers.RatingDetails With {
-                                     .Max = 10,
-                                     .Type = "tvdb",
-                                     .Value = EpisodeInfo.Rating,
-                                     .Votes = EpisodeInfo.RatingCount
-                                     })
-            End If
+            'Rating: TVDB v4 has no episode ratings anymore
+
+            'Runtime
+            Dim iRuntime As Integer = Client.GetInt(jEpisode("runtime"))
+            If iRuntime > 0 Then nEpisode.Runtime = iRuntime.ToString
 
             'ThumbPoster
-            If EpisodeInfo.PictureFilename IsNot Nothing AndAlso Not String.IsNullOrEmpty(EpisodeInfo.PictureFilename) Then
-                nEpisode.ThumbPoster.URLOriginal = String.Concat(_TVDBMirror.Address, "/banners/", EpisodeInfo.PictureFilename)
+            Dim strImage As String = Client.GetString(jEpisode("image"))
+            If Not String.IsNullOrEmpty(strImage) Then
+                nEpisode.ThumbPoster.URLOriginal = Client.ImageURL(strImage)
             End If
 
             'Title
             If FilteredOptions.bEpisodeTitle Then
-                If EpisodeInfo.Name IsNot Nothing Then
-                    nEpisode.Title = EpisodeInfo.Name
-                End If
+                nEpisode.Title = EpisodeInfo.Name
             End If
 
             Return nEpisode
         End Function
 
-        Public Function GetTVDBbyIMDB(ByVal imdbId As String) As Integer
-            Dim Shows As List(Of TVDB.Model.Series)
+#End Region 'Episodes
 
-            Shows = _TVDBApi.GetSeriesByRemoteId(imdbId, String.Empty, _TVDBMirror).Result
-            If Shows Is Nothing Then
-                Return -1
-            End If
-
-            If Shows.Count = 1 Then
-                Return Shows.Item(0).Id
-            End If
-
-            Return -1
-        End Function
-
-        Private Function StringToListOfPerson(ByVal strActors As String) As List(Of MediaContainers.Person)
-            Dim gActors As New List(Of MediaContainers.Person)
-            Dim gRole As String = Master.eLang.GetString(947, "Guest Star")
-
-            Dim GuestStarsList As New List(Of String)
-            Dim charsToTrim() As Char = {"|"c, ","c}
-            GuestStarsList.AddRange(strActors.Trim(charsToTrim).Split(charsToTrim))
-
-            For Each aGuestStar As String In GuestStarsList
-                gActors.Add(New MediaContainers.Person With {.Name = aGuestStar.Trim, .Role = gRole})
-            Next
-
-            Return gActors
-        End Function
+#Region "Async (search dialog)"
 
         Public Sub SearchTVShowAsync(ByVal sShow As String, ByRef ScrapeModifiers As Structures.ScrapeModifiers, ByRef FilteredOptions As Structures.ScrapeOptions)
-
             If Not bwTVDB.IsBusy Then
                 bwTVDB.WorkerReportsProgress = False
                 bwTVDB.WorkerSupportsCancellation = True
@@ -612,13 +613,10 @@ Namespace TVDBs
 
         Private Sub bwTVDB_DoWork(ByVal sender As Object, ByVal e As System.ComponentModel.DoWorkEventArgs) Handles bwTVDB.DoWork
             Dim Args As Arguments = DirectCast(e.Argument, Arguments)
-            '' The rule is that if there is a tt is an IMDB otherwise is a TVDB
-
             Select Case Args.Search
                 Case SearchType.TVShows
                     Dim r As SearchResults = SearchTVShowByName(Args.Parameter)
                     e.Result = New Results With {.ResultType = SearchType.TVShows, .Result = r}
-
                 Case SearchType.SearchDetails_TVShow
                     Dim r As MediaContainers.TVShow = GetTVShowInfo(Args.Parameter, Args.ScrapeModifiers, Args.FilteredOptions, True)
                     e.Result = New Results With {.ResultType = SearchType.SearchDetails_TVShow, .Result = r}
@@ -626,22 +624,36 @@ Namespace TVDBs
         End Sub
 
         Private Sub bwTVDB_RunWorkerCompleted(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwTVDB.RunWorkerCompleted
+            If e.Error IsNot Nothing OrElse e.Result Is Nothing Then Return
             Dim Res As Results = DirectCast(e.Result, Results)
-
             Select Case Res.ResultType
                 Case SearchType.TVShows
                     RaiseEvent SearchResultsDownloaded(DirectCast(Res.Result, SearchResults))
-
                 Case SearchType.SearchDetails_TVShow
-                    Dim showInfo As MediaContainers.TVShow = DirectCast(Res.Result, MediaContainers.TVShow)
-                    RaiseEvent SearchInfoDownloaded(_PosterUrl, showInfo)
+                    RaiseEvent SearchInfoDownloaded(_PosterUrl, DirectCast(Res.Result, MediaContainers.TVShow))
             End Select
         End Sub
 
+#End Region 'Async (search dialog)
 
 #End Region 'Methods
 
 #Region "Nested Types"
+
+        Private Class EpisodeEntry
+            Public Json As JToken
+            Public Extended As JToken
+            Public Id As Integer = -1
+            Public SeasonId As Integer = -1
+            Public Aired As String = String.Empty
+            Public Name As String = String.Empty
+            Public Overview As String = String.Empty
+            Public Season As Integer = -1
+            Public Episode As Integer = -1
+            Public Absolute As Integer = -1
+            Public SeasonDVD As Integer = -1
+            Public EpisodeDVD As Integer = -1
+        End Class
 
         Private Structure Arguments
 
@@ -652,7 +664,6 @@ Namespace TVDBs
             Dim ScrapeModifiers As Structures.ScrapeModifiers
             Dim Search As SearchType
             Dim TVShow As MediaContainers.TVShow
-            Dim Year As Integer
 
 #End Region 'Fields
 

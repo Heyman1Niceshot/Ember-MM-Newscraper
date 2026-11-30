@@ -118,6 +118,6 @@
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
   <data name="urlAPIKey" xml:space="preserve">
-    <value>http://thetvdb.com/?tab=apiregister</value>
+    <value>https://thetvdb.com/api-information/signup</value>
   </data>
 </root>

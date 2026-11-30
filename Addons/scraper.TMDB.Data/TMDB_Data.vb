@@ -833,7 +833,15 @@ Public Class TMDB_Data
         End If
 
         If oDBElement.TVShow.UniqueIDs.TMDbIdSpecified Then
-            If Not oDBElement.TVEpisode.Episode = -1 AndAlso Not oDBElement.TVEpisode.Season = -1 Then
+            If Not oDBElement.TVEpisode.Episode = -1 AndAlso Not oDBElement.TVEpisode.Season = -1 AndAlso oDBElement.Ordering = Enums.EpisodeOrdering.DVD Then
+                'local files are in DVD order: find the aired numbers first
+                Dim arrAired As Integer() = _TMDBAPI_TV.GetAiredByDVD(oDBElement.TVShow.UniqueIDs.TMDbId, oDBElement.TVEpisode.Season, oDBElement.TVEpisode.Episode)
+                If arrAired IsNot Nothing Then
+                    nTVEpisode = _TMDBAPI_TV.GetInfo_TVEpisode(oDBElement.TVShow.UniqueIDs.TMDbId, arrAired(0), arrAired(1), FilteredOptions)
+                Else
+                    nTVEpisode = Nothing
+                End If
+            ElseIf Not oDBElement.TVEpisode.Episode = -1 AndAlso Not oDBElement.TVEpisode.Season = -1 Then
                 nTVEpisode = _TMDBAPI_TV.GetInfo_TVEpisode(oDBElement.TVShow.UniqueIDs.TMDbId, oDBElement.TVEpisode.Season, oDBElement.TVEpisode.Episode, FilteredOptions)
             ElseIf oDBElement.TVEpisode.AiredSpecified Then
                 nTVEpisode = _TMDBAPI_TV.GetInfo_TVEpisode(oDBElement.TVShow.UniqueIDs.TMDbId, oDBElement.TVEpisode.Aired, FilteredOptions)
