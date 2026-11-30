@@ -75,7 +75,8 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" PrivateAssets="all" />
     <PackageReference Include="NLog" Version="6.1.2" PrivateAssets="all" />
     <PackageReference Include="System.Data.SQLite.Core" Version="1.0.119.0" PrivateAssets="all" />
-    <PackageReference Include="VideoLibrary" Version="3.1.2" PrivateAssets="all" />
+    <!-- flows to the program so it is listed in its deps.json (EmberAPI uses it at run time) -->
+    <PackageReference Include="VideoLibrary" Version="3.1.2" />
   </ItemGroup>
 
   <ItemGroup>

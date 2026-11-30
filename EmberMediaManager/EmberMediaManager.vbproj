@@ -82,9 +82,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\EmberAPI\EmberAPI.vbproj">
-      <Private>False</Private>
-    </ProjectReference>
+    <!-- copy-local: on .NET 10 only assemblies listed in the program's deps.json are loaded, and Private=False would leave EmberAPI out -->
+    <ProjectReference Include="..\EmberAPI\EmberAPI.vbproj" />
   </ItemGroup>
 
   <ItemGroup>
