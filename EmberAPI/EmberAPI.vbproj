@@ -102,6 +102,7 @@
     <Compile Include="clsAPIMediaStub.vb" />
     <Compile Include="clsAPIModules.vb" />
     <Compile Include="clsAPITraktAuth.vb" />
+    <Compile Include="clsAPIUserActionUI.vb" />
     <Compile Include="clsAPINFO.vb" />
     <Compile Include="clsAPINumUtils.vb" />
     <Compile Include="clsAPIScanner.vb" />
