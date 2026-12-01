@@ -38,7 +38,8 @@ namespace XBMCRPC
         {
             PlatformServices = platformServices;
             Serializer = new JsonSerializer();
-            Serializer.Converters.Add(new StringEnumConverter());
+            // tolerant: Kodi 22 and later can send enum values this library doesn't know yet
+            Serializer.Converters.Add(new TolerantStringEnumConverter());
             _settings = settings;
             Addons = new Methods.Addons(this);
             Application = new Methods.Application(this);
@@ -381,5 +382,28 @@ namespace XBMCRPC
             }
         }
 
+    }
+    /// <summary>
+    /// A StringEnumConverter that doesn't fail the whole call when Kodi sends an enum value this library
+    /// doesn't know (newer Kodi versions add values). The unknown value becomes the enum's default value,
+    /// or null for a nullable enum.
+    /// </summary>
+    internal class TolerantStringEnumConverter : StringEnumConverter
+    {
+        public override object ReadJson(JsonReader reader, Type objectType, object existingValue, JsonSerializer serializer)
+        {
+            try
+            {
+                return base.ReadJson(reader, objectType, existingValue, serializer);
+            }
+            catch (JsonSerializationException)
+            {
+                if (Nullable.GetUnderlyingType(objectType) != null || !objectType.IsValueType)
+                {
+                    return null;
+                }
+                return Activator.CreateInstance(objectType);
+            }
+        }
     }
 }

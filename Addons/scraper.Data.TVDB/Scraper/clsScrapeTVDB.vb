@@ -199,6 +199,12 @@ Namespace TVDBs
             Dim lstActors As List(Of MediaContainers.Person) = GetActors(jSeries("characters"))
             Dim strOriginalLanguage As String = Client.GetString(jSeries("originalLanguage"))
 
+            'OriginalLanguage (TVDB uses 3-letter codes, e.g. "eng"; Kodi prefers a name or 2-letter code)
+            If Not String.IsNullOrEmpty(strOriginalLanguage) Then
+                Dim strLanguageName As String = Localization.ISOGetLangByCode3(strOriginalLanguage)
+                nTVShow.OriginalLanguage = If(String.IsNullOrEmpty(strLanguageName), strOriginalLanguage, strLanguageName)
+            End If
+
             'Actors
             If FilteredOptions.bMainActors Then
                 nTVShow.Actors.AddRange(lstActors)

@@ -535,6 +535,23 @@ Namespace MediaContainers
         <XmlIgnore()>
         Public Property SeasonDVD() As Integer = -1
 
+        <NonSerialized()>
+        Private _unknownElements As System.Xml.XmlElement()
+
+        ''' <summary>
+        ''' NFO elements Ember doesn't know, such as Kodi's video version tags. They are read from the
+        ''' existing NFO right before Ember saves over it and written back unchanged, so they aren't lost.
+        ''' </summary>
+        <XmlAnyElement()>
+        Public Property UnknownElements() As System.Xml.XmlElement()
+            Get
+                Return _unknownElements
+            End Get
+            Set(value As System.Xml.XmlElement())
+                _unknownElements = value
+            End Set
+        End Property
+
 #End Region 'Properties
 
 #Region "Methods"
@@ -1285,6 +1302,19 @@ Namespace MediaContainers
             End Get
         End Property
 
+        ''' <summary>
+        ''' Kodi v22+: original language of the movie or show, e.g. "fr", "fr-CA" or "French"
+        ''' </summary>
+        <XmlElement("originallanguage")>
+        Public Property OriginalLanguage() As String = String.Empty
+
+        <XmlIgnore()>
+        Public ReadOnly Property OriginalLanguageSpecified() As Boolean
+            Get
+                Return Not String.IsNullOrEmpty(OriginalLanguage)
+            End Get
+        End Property
+
         <XmlElement("year")>
         Public Property Year() As String
             Get
@@ -1775,6 +1805,23 @@ Namespace MediaContainers
             Get
                 Return Not String.IsNullOrEmpty(UserNote)
             End Get
+        End Property
+
+        <NonSerialized()>
+        Private _unknownElements As System.Xml.XmlElement()
+
+        ''' <summary>
+        ''' NFO elements Ember doesn't know, such as Kodi's video version tags. They are read from the
+        ''' existing NFO right before Ember saves over it and written back unchanged, so they aren't lost.
+        ''' </summary>
+        <XmlAnyElement()>
+        Public Property UnknownElements() As System.Xml.XmlElement()
+            Get
+                Return _unknownElements
+            End Get
+            Set(value As System.Xml.XmlElement())
+                _unknownElements = value
+            End Set
         End Property
 
 #End Region 'Properties
@@ -2741,6 +2788,19 @@ Namespace MediaContainers
             End Get
         End Property
 
+        ''' <summary>
+        ''' Kodi v22+: original language of the movie or show, e.g. "fr", "fr-CA" or "French"
+        ''' </summary>
+        <XmlElement("originallanguage")>
+        Public Property OriginalLanguage() As String = String.Empty
+
+        <XmlIgnore()>
+        Public ReadOnly Property OriginalLanguageSpecified() As Boolean
+            Get
+                Return Not String.IsNullOrEmpty(OriginalLanguage)
+            End Get
+        End Property
+
         <XmlElement("boxeeTvDb")>
         Public Property BoxeeTVDb() As Integer = -1
 
@@ -3090,6 +3150,23 @@ Namespace MediaContainers
             Get
                 Return KnownSeasons.Count > 0
             End Get
+        End Property
+
+        <NonSerialized()>
+        Private _unknownElements As System.Xml.XmlElement()
+
+        ''' <summary>
+        ''' NFO elements Ember doesn't know, such as Kodi's video version tags. They are read from the
+        ''' existing NFO right before Ember saves over it and written back unchanged, so they aren't lost.
+        ''' </summary>
+        <XmlAnyElement()>
+        Public Property UnknownElements() As System.Xml.XmlElement()
+            Get
+                Return _unknownElements
+            End Get
+            Set(value As System.Xml.XmlElement())
+                _unknownElements = value
+            End Set
         End Property
 
 #End Region 'Properties

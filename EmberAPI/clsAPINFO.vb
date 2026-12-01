@@ -57,6 +57,7 @@ Public Class NFO
         Dim new_Genres As Boolean = False
         Dim new_MPAA As Boolean = False
         Dim new_OriginalTitle As Boolean = False
+        Dim new_OriginalLanguage As Boolean = False
         Dim new_Outline As Boolean = False
         Dim new_Plot As Boolean = False
         Dim new_Premiered As Boolean = False
@@ -202,6 +203,12 @@ Public Class NFO
             End If
 
             'Originaltitle
+            'Original Language (Kodi v22+), taken from the first scraper that has it
+            If scrapedmovie.OriginalLanguageSpecified AndAlso Not new_OriginalLanguage Then
+                DBMovie.Movie.OriginalLanguage = scrapedmovie.OriginalLanguage
+                new_OriginalLanguage = True
+            End If
+
             If (Not DBMovie.Movie.OriginalTitleSpecified OrElse Not Master.eSettings.MovieLockOriginalTitle) AndAlso ScrapeOptions.bMainOriginalTitle AndAlso
                 scrapedmovie.OriginalTitleSpecified AndAlso Master.eSettings.MovieScraperOriginalTitle AndAlso Not new_OriginalTitle Then
                 DBMovie.Movie.OriginalTitle = scrapedmovie.OriginalTitle
@@ -456,6 +463,7 @@ Public Class NFO
         Dim new_Genres As Boolean = False
         Dim new_MPAA As Boolean = False
         Dim new_OriginalTitle As Boolean = False
+        Dim new_OriginalLanguage As Boolean = False
         Dim new_Plot As Boolean = False
         Dim new_Premiered As Boolean = False
         Dim new_Runtime As Boolean = False
@@ -573,6 +581,12 @@ Public Class NFO
             End If
 
             'Originaltitle
+            'Original Language (Kodi v22+), taken from the first scraper that has it
+            If scrapedshow.OriginalLanguageSpecified AndAlso Not new_OriginalLanguage Then
+                DBTV.TVShow.OriginalLanguage = scrapedshow.OriginalLanguage
+                new_OriginalLanguage = True
+            End If
+
             If (Not DBTV.TVShow.OriginalTitleSpecified OrElse Not Master.eSettings.TVLockShowOriginalTitle) AndAlso ScrapeOptions.bMainOriginalTitle AndAlso
                 scrapedshow.OriginalTitleSpecified AndAlso Master.eSettings.TVScraperShowOriginalTitle AndAlso Not new_OriginalTitle Then
                 DBTV.TVShow.OriginalTitle = scrapedshow.OriginalTitle
@@ -942,6 +956,7 @@ Public Class NFO
         Dim new_Episode As Boolean = False
         Dim new_GuestStars As Boolean = False
         Dim new_OriginalTitle As Boolean = False
+        Dim new_OriginalLanguage As Boolean = False
         Dim new_Plot As Boolean = False
         Dim new_Rating As Boolean = False
         Dim new_Runtime As Boolean = False
@@ -2193,6 +2208,8 @@ Public Class NFO
                                 fAttWritable = False
                             End Try
                         End If
+                        'keep the tags Ember doesn't know (e.g. Kodi's video version tags) from the NFO we are replacing
+                        tMovie.UnknownElements = If(doesExist, GetUnknownElements(Of MediaContainers.Movie)(a, Function(f) f.UnknownElements), Nothing)
                         Using xmlSW As New StreamWriter(a)
                             tDBElement.NfoPath = a
                             xmlSer.Serialize(xmlSW, tMovie)
@@ -2314,6 +2331,9 @@ Public Class NFO
                             Dim NS As New XmlSerializerNamespaces
                             NS.Add(String.Empty, String.Empty)
 
+                            'keep the tags Ember doesn't know from the NFO we are replacing, matched by season and episode
+                            Dim lstExisting As List(Of MediaContainers.EpisodeDetails) = If(doesExist, ReadAllEpisodesFromNFO(a), New List(Of MediaContainers.EpisodeDetails))
+
                             For Each tvEp As MediaContainers.EpisodeDetails In EpList.OrderBy(Function(s) s.Season).OrderBy(Function(e) e.Episode)
 
                                 'digit grouping symbol for Votes count
@@ -2329,6 +2349,12 @@ Public Class NFO
                                     tvEp.DisplayEpisode = -1
                                     tvEp.DisplaySeason = -1
                                 End If
+
+                                Dim iSeason As Integer = tvEp.Season
+                                Dim iEpisode As Integer = tvEp.Episode
+                                Dim tExisting As MediaContainers.EpisodeDetails = lstExisting.FirstOrDefault(Function(f) f.Season = iSeason AndAlso f.Episode = iEpisode)
+                                If tExisting Is Nothing AndAlso lstExisting.Count = 1 AndAlso EpList.Count = 1 Then tExisting = lstExisting(0)
+                                tvEp.UnknownElements = If(tExisting IsNot Nothing, tExisting.UnknownElements, Nothing)
 
                                 Using xmlSW As New Utf8StringWriter
                                     xmlSer.Serialize(xmlSW, tvEp, NS)
@@ -2379,6 +2405,47 @@ Public Class NFO
             End If
         Next
     End Sub
+
+    ''' <summary>
+    ''' Reads an existing NFO and returns the elements Ember doesn't know (e.g. Kodi's video version tags),
+    ''' so they can be written back when Ember saves over the file
+    ''' </summary>
+    ''' <returns>The unknown elements, or Nothing if there are none or the file can't be read</returns>
+    Private Shared Function GetUnknownElements(Of T)(ByVal sPath As String, ByVal fGetter As Func(Of T, System.Xml.XmlElement())) As System.Xml.XmlElement()
+        Try
+            If Not File.Exists(sPath) Then Return Nothing
+            Using xmlSR As New StringReader(ReadNFOText(sPath))
+                Dim xmlSer As New XmlSerializer(GetType(T))
+                Return fGetter(DirectCast(xmlSer.Deserialize(xmlSR), T))
+            End Using
+        Catch ex As Exception
+            logger.Trace(String.Format("[NFO] No unknown tags kept from ""{0}"": {1}", sPath, ex.Message))
+            Return Nothing
+        End Try
+    End Function
+
+    ''' <summary>
+    ''' Reads every &lt;episodedetails&gt; of an existing episode NFO (one, or several stacked for multi-episode files)
+    ''' </summary>
+    Private Shared Function ReadAllEpisodesFromNFO(ByVal sPath As String) As List(Of MediaContainers.EpisodeDetails)
+        Dim lstEpisodes As New List(Of MediaContainers.EpisodeDetails)
+        Try
+            If Not File.Exists(sPath) Then Return lstEpisodes
+            Dim xmlSer As New XmlSerializer(GetType(MediaContainers.EpisodeDetails))
+            For Each xmlReg As Match In Regex.Matches(ReadNFOText(sPath), "<episodedetails.*?>.*?</episodedetails>", RegexOptions.IgnoreCase Or RegexOptions.Singleline)
+                Try
+                    Using xmlSR As New StringReader(xmlReg.Value)
+                        lstEpisodes.Add(DirectCast(xmlSer.Deserialize(xmlSR), MediaContainers.EpisodeDetails))
+                    End Using
+                Catch ex As Exception
+                    logger.Trace(String.Format("[NFO] Skipped an unreadable <episodedetails> in ""{0}"": {1}", sPath, ex.Message))
+                End Try
+            Next
+        Catch ex As Exception
+            logger.Trace(String.Format("[NFO] No unknown tags kept from ""{0}"": {1}", sPath, ex.Message))
+        End Try
+        Return lstEpisodes
+    End Function
 
     Public Shared Sub SaveToNFO_TVShow(ByRef tDBElement As Database.DBElement)
         Try
@@ -2440,6 +2507,8 @@ Public Class NFO
                             End Try
                         End If
 
+                        'keep the tags Ember doesn't know from the NFO we are replacing
+                        tTVShow.UnknownElements = If(doesExist, GetUnknownElements(Of MediaContainers.TVShow)(a, Function(f) f.UnknownElements), Nothing)
                         Using xmlSW As New StreamWriter(a)
                             tDBElement.NfoPath = a
                             xmlSer.Serialize(xmlSW, tTVShow)
