@@ -87,6 +87,7 @@ Public Class frmSettingsHolder_TV
         lblApiKey.Text = String.Concat("OMDb API Key", ":")
         lblInfoBottom.Text = String.Format(Master.eLang.GetString(790, "These settings are specific to this module.{0}Please refer to the global settings for more options."), Environment.NewLine)
         lblScraperOrder.Text = Master.eLang.GetString(168, "Scrape Order")
+        frmSettingsHolder_Movie.AddApiKeyHelp(tblScraperOpts, txtApiKey, pbApiKeyInfo)
     End Sub
 
 #End Region 'Methods

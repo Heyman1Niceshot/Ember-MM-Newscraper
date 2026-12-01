@@ -87,6 +87,53 @@ Public Class frmSettingsHolder_Movie
         lblApiKey.Text = String.Concat("OMDb API Key", ":")
         lblInfoBottom.Text = String.Format(Master.eLang.GetString(790, "These settings are specific to this module.{0}Please refer to the global settings for more options."), Environment.NewLine)
         lblScraperOrder.Text = Master.eLang.GetString(168, "Scrape Order")
+        AddApiKeyHelp(tblScraperOpts, txtApiKey, pbApiKeyInfo)
+    End Sub
+
+    ''' <summary>
+    ''' Paste button next to the key, step-by-step instructions and the key page as a link that can be opened AND copied
+    ''' (shared by the movie and TV settings)
+    ''' </summary>
+    Friend Shared Sub AddApiKeyHelp(ByVal tblTarget As TableLayoutPanel, ByVal txtKey As TextBox, ByVal pbInfo As PictureBox)
+        Dim fntRegular As New Font("Segoe UI", 8.25!, FontStyle.Regular)
+        Dim btnPaste As Button = UserActionUI.CreatePasteButton(txtKey, fntRegular)
+        Dim lblSteps As New Label With {
+            .AutoSize = True,
+            .MaximumSize = New Size(410, 0),
+            .Font = fntRegular,
+            .Margin = New Padding(3, 6, 3, 0),
+            .Text = String.Concat(
+                "OMDb needs your own API key. It is free:", Environment.NewLine,
+                "1. Open this page (click Open, or click Copy and paste it into your browser):")
+        }
+        Dim rowLink As UserActionUI.LinkRow = UserActionUI.CreateLinkRow(My.Resources.urlApiKey, 250, fntRegular)
+        Dim lblSteps2 As New Label With {
+            .AutoSize = True,
+            .MaximumSize = New Size(410, 0),
+            .Font = fntRegular,
+            .Margin = New Padding(3, 6, 3, 0),
+            .Text = String.Concat(
+                "2. Choose FREE (1,000 daily limit), enter your e-mail address and name, write ""Ember Media Manager"" under Use and click Submit.", Environment.NewLine,
+                "3. OMDb sends you an e-mail with the key. Click the activation link in that e-mail, otherwise the key doesn't work.", Environment.NewLine,
+                "4. Copy the key from the e-mail and click Paste next to the API key field above.", Environment.NewLine,
+                "5. Click OK/Apply to save the settings. The key is used for movies and TV shows.")
+        }
+        tblTarget.SuspendLayout()
+        tblTarget.Controls.Remove(pbInfo)
+        tblTarget.Controls.Add(btnPaste, 2, 0)
+        tblTarget.Controls.Add(pbInfo, 3, 0)
+        tblTarget.RowStyles.Clear()
+        tblTarget.RowCount = 4
+        For i As Integer = 0 To 3
+            tblTarget.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+        Next
+        Dim iRow As Integer = 1
+        For Each cHelp As Control In New Control() {lblSteps, rowLink, lblSteps2}
+            tblTarget.Controls.Add(cHelp, 0, iRow)
+            tblTarget.SetColumnSpan(cHelp, 4)
+            iRow += 1
+        Next
+        tblTarget.ResumeLayout(True)
     End Sub
 
 #End Region 'Methods

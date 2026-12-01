@@ -275,11 +275,13 @@ Public Class TraktAuth
 
         Private ReadOnly txtClientId As New TextBox
         Private ReadOnly lblStatus As New Label
-        Private ReadOnly lblCode As New Label
+        Private ReadOnly lblCodeTitle As New Label
+        Private ReadOnly rowCode As UserActionUI.CopyRow
+        Private ReadOnly lblActivate As New Label
+        Private ReadOnly rowActivate As UserActionUI.LinkRow
         Private ReadOnly btnSignIn As New Button
         Private ReadOnly btnSignOut As New Button
         Private ReadOnly btnClose As New Button
-        Private ReadOnly lnkActivate As New LinkLabel
         Private _cts As CancellationTokenSource
 
         Public Sub New()
@@ -291,42 +293,39 @@ Public Class TraktAuth
             TopMost = True
             Font = New Font("Segoe UI", 9.0!)
             AutoScaleMode = AutoScaleMode.Dpi
-            ClientSize = New Size(560, 560)
+            ClientSize = New Size(600, 700)
 
             Dim pnl As New TableLayoutPanel With {.Dock = DockStyle.Fill, .ColumnCount = 1, .Padding = New Padding(12), .AutoScroll = True}
 
-            Dim lblIntro As New Label With {.AutoSize = True, .MaximumSize = New Size(520, 0), .Font = New Font("Segoe UI", 9.0!, FontStyle.Bold),
-                .Text = "Trakt needs your own free Trakt API app. You only do this once."}
-            pnl.Controls.Add(lblIntro)
+            pnl.Controls.Add(NewText("Trakt needs your own free Trakt API app. You only do this once.", True, 0))
 
-            Dim lblSteps As New Label With {.AutoSize = True, .MaximumSize = New Size(520, 0), .Margin = New Padding(3, 6, 3, 3),
-                .Text = String.Concat(
-                    "1. Sign in to trakt.tv in your web browser (create a free account if you have none).", Environment.NewLine,
-                    "2. Open the page below. Trakt asks you once to connect a GitHub account, because only verified developers can create apps. A free GitHub account is enough.", Environment.NewLine,
-                    "3. Create a new app:", Environment.NewLine,
-                    "     Name: Ember Media Manager (or anything you like)", Environment.NewLine,
-                    "     Description: My personal Ember Media Manager", Environment.NewLine,
-                    "     Redirect URI, if it asks for one: urn:ietf:wg:oauth:2.0:oob", Environment.NewLine,
-                    "     Leave everything else as it is and save.", Environment.NewLine,
-                    "4. Copy the Client ID shown on the app's page (a long string of letters and numbers) and paste it below. You don't need the Client Secret.", Environment.NewLine,
-                    "5. Click Sign in, then enter the code shown here on the Trakt page that opens.", Environment.NewLine,
-                    "Your app stays a private ""Development"" app. That's all you need, because only you sign in to it.")}
-            pnl.Controls.Add(lblSteps)
+            pnl.Controls.Add(NewText("1. Sign in to trakt.tv in your web browser (create a free account if you have none).", False, 8))
 
-            Dim lnkNewApp As New LinkLabel With {.AutoSize = True, .Text = NewAppUrl, .Margin = New Padding(3, 6, 3, 3)}
-            AddHandler lnkNewApp.LinkClicked, Sub() OpenUrl(NewAppUrl)
-            pnl.Controls.Add(lnkNewApp)
-            Dim lnkApps As New LinkLabel With {.AutoSize = True, .Text = "Already created one? Your apps: " & AppsUrl}
-            lnkApps.LinkArea = New LinkArea(lnkApps.Text.Length - AppsUrl.Length, AppsUrl.Length)
-            AddHandler lnkApps.LinkClicked, Sub() OpenUrl(AppsUrl)
-            pnl.Controls.Add(lnkApps)
+            pnl.Controls.Add(NewText("2. Open this page (click Open, or click Copy and paste the address into your browser). Trakt asks you once to connect a GitHub account, because only verified developers can create apps. A free GitHub account is enough.", False, 8))
+            pnl.Controls.Add(UserActionUI.CreateLinkRow(NewAppUrl, 380))
+            pnl.Controls.Add(NewText("Already created an app? Your apps are here:", False, 2))
+            pnl.Controls.Add(UserActionUI.CreateLinkRow(AppsUrl, 380))
 
-            pnl.Controls.Add(New Label With {.AutoSize = True, .Text = "Client ID:", .Margin = New Padding(3, 12, 3, 0)})
-            txtClientId.Width = 520
+            pnl.Controls.Add(NewText("3. Create a new app with these values (click Copy, then paste them into the Trakt page):", False, 8))
+            Dim tblValues As New TableLayoutPanel With {.AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .ColumnCount = 2, .Margin = New Padding(12, 0, 3, 0)}
+            AddValueRow(tblValues, "Name:", "Ember Media Manager")
+            AddValueRow(tblValues, "Description:", "My personal Ember Media Manager")
+            AddValueRow(tblValues, "Redirect URI (if it asks):", OobRedirect)
+            pnl.Controls.Add(tblValues)
+            pnl.Controls.Add(NewText("Leave everything else as it is and save. Your app stays a private ""Development"" app. That's all you need, because only you sign in to it.", False, 2))
+
+            pnl.Controls.Add(NewText("4. Copy the Client ID shown on the app's page (a long string of letters and numbers) and click Paste. You don't need the Client Secret.", False, 8))
+            Dim pnlClientId As New FlowLayoutPanel With {.AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = False, .Margin = New Padding(3)}
+            Dim lblClientId As New Label With {.AutoSize = True, .Text = "Client ID:", .Margin = New Padding(0, 6, 3, 0)}
+            txtClientId.Width = 390
             txtClientId.Text = ClientId
-            pnl.Controls.Add(txtClientId)
+            Dim btnPaste As Button = UserActionUI.CreatePasteButton(txtClientId)
+            btnPaste.Margin = New Padding(3, 0, 0, 0)
+            pnlClientId.Controls.AddRange(New Control() {lblClientId, txtClientId, btnPaste})
+            pnl.Controls.Add(pnlClientId)
 
-            Dim pnlButtons As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.LeftToRight, .Margin = New Padding(0, 6, 0, 0)}
+            pnl.Controls.Add(NewText("5. Click Sign in. Ember shows a code and opens the Trakt page where you enter it.", False, 8))
+            Dim pnlButtons As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.LeftToRight, .Margin = New Padding(0, 3, 0, 0)}
             btnSignIn.Text = "Sign in"
             btnSignIn.AutoSize = True
             AddHandler btnSignIn.Click, AddressOf SignIn_Click
@@ -342,23 +341,48 @@ Public Class TraktAuth
             pnlButtons.Controls.AddRange({btnSignIn, btnSignOut, btnClose})
             pnl.Controls.Add(pnlButtons)
 
-            lblCode.AutoSize = True
-            lblCode.Font = New Font("Consolas", 20.0!, FontStyle.Bold)
-            lblCode.Visible = False
-            pnl.Controls.Add(lblCode)
-            lnkActivate.AutoSize = True
-            lnkActivate.Visible = False
-            AddHandler lnkActivate.LinkClicked, Sub() OpenUrl(lnkActivate.Tag.ToString)
-            pnl.Controls.Add(lnkActivate)
+            lblCodeTitle.AutoSize = True
+            lblCodeTitle.Text = "Your code (already copied for you, just paste it on the Trakt page):"
+            lblCodeTitle.Margin = New Padding(3, 8, 3, 0)
+            lblCodeTitle.Visible = False
+            pnl.Controls.Add(lblCodeTitle)
+            rowCode = UserActionUI.CreateCopyRow(String.Empty, 220, New Font("Consolas", 18.0!, FontStyle.Bold))
+            rowCode.Visible = False
+            pnl.Controls.Add(rowCode)
+            lblActivate.AutoSize = True
+            lblActivate.Text = "Enter the code on this page (it should have opened already):"
+            lblActivate.Visible = False
+            pnl.Controls.Add(lblActivate)
+            rowActivate = UserActionUI.CreateLinkRow(String.Empty, 380)
+            rowActivate.Visible = False
+            pnl.Controls.Add(rowActivate)
 
             lblStatus.AutoSize = True
-            lblStatus.MaximumSize = New Size(520, 0)
-            lblStatus.Margin = New Padding(3, 6, 3, 3)
+            lblStatus.MaximumSize = New Size(560, 0)
+            lblStatus.Margin = New Padding(3, 8, 3, 3)
             pnl.Controls.Add(lblStatus)
 
             Controls.Add(pnl)
             CancelButton = btnClose
             UpdateStatus()
+        End Sub
+
+        Private Shared Function NewText(ByVal strText As String, ByVal bBold As Boolean, ByVal iTopMargin As Integer) As Label
+            Dim lblNew As New Label With {.AutoSize = True, .MaximumSize = New Size(560, 0), .Margin = New Padding(3, iTopMargin, 3, 2), .Text = strText}
+            If bBold Then lblNew.Font = New Font("Segoe UI", 9.0!, FontStyle.Bold)
+            Return lblNew
+        End Function
+
+        Private Shared Sub AddValueRow(ByVal tblTarget As TableLayoutPanel, ByVal strLabel As String, ByVal strValue As String)
+            tblTarget.Controls.Add(New Label With {.AutoSize = True, .Text = strLabel, .Anchor = AnchorStyles.Left})
+            tblTarget.Controls.Add(UserActionUI.CreateCopyRow(strValue, 240))
+        End Sub
+
+        Private Sub ShowCode(ByVal bVisible As Boolean)
+            lblCodeTitle.Visible = bVisible
+            rowCode.Visible = bVisible
+            lblActivate.Visible = bVisible
+            rowActivate.Visible = bVisible
         End Sub
 
         Private Sub UpdateStatus()
@@ -371,14 +395,6 @@ Public Class TraktAuth
                 lblStatus.Text = "Client ID saved. Click Sign in."
             End If
             btnSignOut.Enabled = tTokens.IsValid
-        End Sub
-
-        Private Shared Sub OpenUrl(ByVal strUrl As String)
-            Try
-                Diagnostics.Process.Start(New Diagnostics.ProcessStartInfo(strUrl) With {.UseShellExecute = True})
-            Catch ex As Exception
-                logger.Error(ex, "[TraktAuth] [OpenUrl]")
-            End Try
         End Sub
 
         Private Async Sub SignIn_Click(sender As Object, e As EventArgs)
@@ -405,18 +421,12 @@ Public Class TraktAuth
                 End If
 
                 Dim tCode = JsonConvert.DeserializeObject(Of DeviceCodeResponse)(strResult)
-                lblCode.Text = tCode.UserCode
-                lblCode.Visible = True
-                lnkActivate.Text = String.Concat("Open ", tCode.VerificationUrl, " and enter the code above")
-                lnkActivate.LinkArea = New LinkArea(5, tCode.VerificationUrl.Length)
-                lnkActivate.Tag = tCode.VerificationUrl
-                lnkActivate.Visible = True
-                lblStatus.Text = "Waiting for you to enter the code on trakt.tv and allow access... (the code has been copied to the clipboard)"
-                Try
-                    Clipboard.SetText(tCode.UserCode)
-                Catch
-                End Try
-                OpenUrl(tCode.VerificationUrl)
+                rowCode.Value = tCode.UserCode
+                rowActivate.Url = tCode.VerificationUrl
+                ShowCode(True)
+                lblStatus.Text = "Waiting for you to enter the code on trakt.tv and allow access..."
+                UserActionUI.CopyText(tCode.UserCode)
+                UserActionUI.OpenUrl(tCode.VerificationUrl)
 
                 Dim iInterval As Integer = Math.Max(tCode.Interval, 5)
                 Dim dEnd As Date = Date.UtcNow.AddSeconds(tCode.ExpiresIn)
@@ -428,8 +438,7 @@ Public Class TraktAuth
                             Dim tTokens As Tokens = ToTokens(JsonConvert.DeserializeObject(Of TokenResponse)(strResult))
                             If tTokens IsNot Nothing Then
                                 SaveTokens(tTokens)
-                                lblCode.Visible = False
-                                lnkActivate.Visible = False
+                                ShowCode(False)
                                 UpdateStatus()
                                 DialogResult = DialogResult.OK
                                 Return
@@ -448,8 +457,7 @@ Public Class TraktAuth
                             Exit While
                     End Select
                 End While
-                lblCode.Visible = False
-                lnkActivate.Visible = False
+                ShowCode(False)
                 If Date.UtcNow >= dEnd Then lblStatus.Text = "The code has expired. Click Sign in to get a new one."
             Catch ex As OperationCanceledException
             Catch ex As Exception

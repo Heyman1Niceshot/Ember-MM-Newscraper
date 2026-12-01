@@ -78,40 +78,49 @@ Public Class frmSettingsHolder
         btnTestKey.Font = fntRegular
         btnTestKey.UseVisualStyleBackColor = True
 
-        Dim lblHelp As New Label With {
-            .AutoSize = True,
-            .MaximumSize = New Size(410, 0),
-            .Font = fntRegular,
-            .Text = TVDBv4.Client.KeyHelpText,
-            .Margin = New Padding(3, 6, 3, 3)
-        }
-        Dim lnkHelp As New LinkLabel With {
-            .AutoSize = True,
-            .Font = fntRegular,
-            .Text = TVDBv4.Client.KeyHelpURL
-        }
-        AddHandler lnkHelp.LinkClicked, Sub(sender As Object, e As LinkLabelLinkClickedEventArgs) Functions.Launch(TVDBv4.Client.KeyHelpURL)
+        'every web address can be opened AND copied, key and PIN can be pasted with one click
+        Dim btnPasteKey As Button = UserActionUI.CreatePasteButton(txtApiKey, fntRegular)
+        Dim btnPastePin As Button = UserActionUI.CreatePasteButton(txtPin, fntRegular)
+        Dim lblStepsSignup As Label = NewHelpLabel(TVDBv4.Client.KeyStepsSignup, fntRegular)
+        Dim rowSignup As UserActionUI.LinkRow = UserActionUI.CreateLinkRow(TVDBv4.Client.KeyHelpURL, 250, fntRegular)
+        Dim lblStepsKey As Label = NewHelpLabel(TVDBv4.Client.KeyStepsKey, fntRegular)
+        Dim rowSubscribe As UserActionUI.LinkRow = UserActionUI.CreateLinkRow(TVDBv4.Client.SubscribeURL, 250, fntRegular)
+        Dim lblStepsSave As Label = NewHelpLabel(TVDBv4.Client.KeyStepsSave, fntRegular)
 
         tblScraperOpts.SuspendLayout()
         tblScraperOpts.RowStyles.Clear()
-        tblScraperOpts.RowCount = 5
-        For i As Integer = 0 To 4
+        tblScraperOpts.RowCount = 8
+        For i As Integer = 0 To 7
             tblScraperOpts.RowStyles.Add(New RowStyle(SizeType.AutoSize))
         Next
         tblScraperOpts.Controls.Add(lblApiKey, 0, 0)
         tblScraperOpts.Controls.Add(txtApiKey, 1, 0)
-        tblScraperOpts.Controls.Add(pbApiKeyInfo, 2, 0)
+        tblScraperOpts.Controls.Add(btnPasteKey, 2, 0)
+        tblScraperOpts.Controls.Add(pbApiKeyInfo, 3, 0)
         tblScraperOpts.Controls.Add(lblPin, 0, 1)
         tblScraperOpts.Controls.Add(txtPin, 1, 1)
-        tblScraperOpts.Controls.Add(btnTestKey, 2, 1)
+        tblScraperOpts.Controls.Add(btnPastePin, 2, 1)
+        tblScraperOpts.Controls.Add(btnTestKey, 3, 1)
         tblScraperOpts.Controls.Add(chkFallBackEng, 0, 2)
-        tblScraperOpts.SetColumnSpan(chkFallBackEng, 3)
-        tblScraperOpts.Controls.Add(lblHelp, 0, 3)
-        tblScraperOpts.SetColumnSpan(lblHelp, 4)
-        tblScraperOpts.Controls.Add(lnkHelp, 0, 4)
-        tblScraperOpts.SetColumnSpan(lnkHelp, 4)
+        tblScraperOpts.SetColumnSpan(chkFallBackEng, 4)
+        Dim iRow As Integer = 3
+        For Each cHelp As Control In New Control() {lblStepsSignup, rowSignup, lblStepsKey, rowSubscribe, lblStepsSave}
+            tblScraperOpts.Controls.Add(cHelp, 0, iRow)
+            tblScraperOpts.SetColumnSpan(cHelp, 4)
+            iRow += 1
+        Next
         tblScraperOpts.ResumeLayout(True)
     End Sub
+
+    Private Shared Function NewHelpLabel(ByVal strText As String, ByVal fntFont As Font) As Label
+        Return New Label With {
+            .AutoSize = True,
+            .MaximumSize = New Size(410, 0),
+            .Font = fntFont,
+            .Text = strText,
+            .Margin = New Padding(3, 6, 3, 0)
+        }
+    End Function
 
     Private Sub btnTestKey_Click(sender As Object, e As EventArgs) Handles btnTestKey.Click
         If String.IsNullOrEmpty(txtApiKey.Text.Trim) Then
