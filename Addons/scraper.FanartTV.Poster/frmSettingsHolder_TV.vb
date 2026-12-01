@@ -188,7 +188,7 @@ Public Class frmSettingsHolder_TV
     End Sub
 
     Private Sub pbApiKeyInfo_Click(sender As System.Object, e As System.EventArgs) Handles pbApiKeyInfo.Click
-        Functions.Launch(My.Resources.urlAPIKey)
+        KeyHelp.Show("fanart.tv personal API key", KeyHelp.FanartTVKeySteps, KeyHelp.FanartTVKeyUrl, txtApiKey, Sub() btnUnlockAPI_Click(btnUnlockAPI, EventArgs.Empty))
     End Sub
 
 #End Region 'Methods

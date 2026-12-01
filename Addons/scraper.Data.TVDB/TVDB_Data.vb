@@ -360,11 +360,13 @@ Public Class TVDB_Data
     Friend Shared Sub ShowKeyWarning(ByVal strReason As String)
         If _KeyWarningShown Then Return
         _KeyWarningShown = True
-        MessageBox.Show(String.Concat(strReason, Environment.NewLine, Environment.NewLine,
-                                      "To fix it, open Settings > TV Shows > Scrapers - Data > TVDB and follow the steps shown there.", Environment.NewLine,
-                                      "Or enable the TVmaze scraper instead, which needs no key.", Environment.NewLine, Environment.NewLine,
-                                      TVDBv4.Client.KeyHelpText, Environment.NewLine, TVDBv4.Client.KeyHelpURL),
-                        "TVDB API key needed", MessageBoxButtons.OK, MessageBoxIcon.Information)
+        'dialog with the steps and the sign-up page as a link that can be opened AND copied (a message box link can't be clicked)
+        KeyHelp.Show("TVDB API key needed",
+                     String.Concat(TVDBv4.Client.KeyHelpText, Environment.NewLine, Environment.NewLine,
+                                   "Or enable the TVmaze scraper instead, which needs no key."),
+                     TVDBv4.Client.KeyHelpURL,
+                     strReason:=String.Concat(strReason, Environment.NewLine,
+                                              "To fix it, open Settings > TV Shows > Scrapers - Data > TVDB and follow the steps shown there."))
     End Sub
 
     Public Sub ScraperOrderChanged() Implements Interfaces.ScraperModule_Data_TV.ScraperOrderChanged
