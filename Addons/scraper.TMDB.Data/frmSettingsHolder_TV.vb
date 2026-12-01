@@ -48,7 +48,7 @@ Public Class frmSettingsHolder_TV
     End Sub
 
     Private Sub pbTMDBApiKeyInfo_Click(sender As Object, e As EventArgs) Handles pbTMDBApiKeyInfo.Click
-        Functions.Launch(My.Resources.urlAPIKey)
+        KeyHelp.Show("TMDB API key", KeyHelp.TMDBKeySteps, KeyHelp.TMDBKeyUrl, txtApiKey, Sub() btnUnlockAPI_Click(btnUnlockAPI, EventArgs.Empty))
     End Sub
 
     Private Sub btnDown_Click(ByVal sender As Object, ByVal e As EventArgs) Handles btnDown.Click

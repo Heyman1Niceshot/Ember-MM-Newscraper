@@ -82,7 +82,7 @@ Public Class frmSettingsHolder
     End Sub
 
     Private Sub pbApiKeyInfo_Click(sender As System.Object, e As System.EventArgs) Handles pbApiKeyInfo.Click
-        Functions.Launch(My.Resources.urlAPIKey)
+        KeyHelp.Show("TMDB API key", KeyHelp.TMDBKeySteps, KeyHelp.TMDBKeyUrl, txtApiKey, Sub() btnUnlockAPI_Click(btnUnlockAPI, EventArgs.Empty))
     End Sub
 
     Sub SetUp()
