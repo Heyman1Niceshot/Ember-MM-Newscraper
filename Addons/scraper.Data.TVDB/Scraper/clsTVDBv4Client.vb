@@ -44,16 +44,29 @@ Namespace TVDBv4
 
         'Help texts shown in the settings and in error messages
         Public Const KeyHelpURL As String = "https://thetvdb.com/api-information/signup"
+        Public Const SubscribeURL As String = "https://thetvdb.com/subscribe"
         Public Const KeyHelpText As String =
             "TheTVDB needs your own API key. It is free to request:" & vbCrLf &
             "1. Create a free account at thetvdb.com (or log in)." & vbCrLf &
-            "2. While logged in, open thetvdb.com/api-information/signup (link below)." & vbCrLf &
+            "2. While logged in, open " & KeyHelpURL & vbCrLf &
             "3. Fill in the form. Project name: Ember Media Manager, personal use." & vbCrLf &
-            "4. Copy the API key you receive and paste it into ""API Key"" here." & vbCrLf &
+            "4. Copy the API key you receive and paste it into ""API Key"" in Ember" & vbCrLf &
+            "    (Settings > TV Shows > Scrapers - Data > TVDB, the Paste button does it for you)." & vbCrLf &
             "5. If TheTVDB says your key needs a subscriber PIN, subscribe at" & vbCrLf &
-            "    thetvdb.com/subscribe and paste the PIN from your dashboard into ""PIN""." & vbCrLf &
+            "    " & SubscribeURL & " and paste the PIN from your dashboard into ""PIN""." & vbCrLf &
             "    Otherwise leave PIN empty." & vbCrLf &
             "6. Click OK/Apply to save the settings."
+        'The same steps for the settings page, split around the two web addresses (shown there with Open and Copy buttons)
+        Public Const KeyStepsSignup As String =
+            "TheTVDB needs your own API key. It is free to request:" & vbCrLf &
+            "1. Create a free account at thetvdb.com (or log in)." & vbCrLf &
+            "2. While logged in, open this page (click Open, or click Copy and paste it into your browser):"
+        Public Const KeyStepsKey As String =
+            "3. Fill in the form. Project name: Ember Media Manager, personal use." & vbCrLf &
+            "4. Copy the API key you receive and click Paste next to ""API Key"" above." & vbCrLf &
+            "5. Only if TheTVDB says your key needs a subscriber PIN: subscribe on this page and paste the PIN from your dashboard with the Paste button next to ""PIN"". Otherwise leave PIN empty."
+        Public Const KeyStepsSave As String =
+            "6. Click Test key to check it, then OK/Apply to save the settings."
 
         Private Const CacheMinutes As Integer = 30
         Private Const TokenDays As Integer = 25

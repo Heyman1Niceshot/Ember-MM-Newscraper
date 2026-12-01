@@ -61,18 +61,14 @@ Public Class frmSettingsHolder
             .MaximumSize = New Size(410, 0),
             .Font = New Font("Segoe UI", 8.25!, FontStyle.Regular),
             .Text = String.Concat("This scraper needs your own free TheTVDB API key.", Environment.NewLine,
-                                  "It uses the API key and PIN you enter under Settings > TV Shows > Scrapers - Data > TVDB, where the steps to get a key are shown.")
+                                  "It uses the API key and PIN you enter under Settings > TV Shows > Scrapers - Data > TVDB, where the steps to get a key are shown. The sign-up page for a key:")
         }
-        Dim lnkHelp As New LinkLabel With {
-            .AutoSize = True,
-            .Font = New Font("Segoe UI", 8.25!, FontStyle.Regular),
-            .Text = TVDBv4.Client.KeyHelpURL
-        }
-        AddHandler lnkHelp.LinkClicked, Sub(sender As Object, e As LinkLabelLinkClickedEventArgs) Functions.Launch(TVDBv4.Client.KeyHelpURL)
+        'the sign-up page can be opened AND copied
+        Dim rowHelp As UserActionUI.LinkRow = UserActionUI.CreateLinkRow(TVDBv4.Client.KeyHelpURL, 250, New Font("Segoe UI", 8.25!, FontStyle.Regular))
         tblScraperOpts.Controls.Add(lblNote, 0, 0)
         tblScraperOpts.SetColumnSpan(lblNote, 4)
-        tblScraperOpts.Controls.Add(lnkHelp, 0, 1)
-        tblScraperOpts.SetColumnSpan(lnkHelp, 4)
+        tblScraperOpts.Controls.Add(rowHelp, 0, 1)
+        tblScraperOpts.SetColumnSpan(rowHelp, 4)
         tblScraperOpts.RowStyles(0) = New RowStyle(SizeType.AutoSize)
     End Sub
 
