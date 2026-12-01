@@ -443,6 +443,9 @@ Public Class Scraper
             nMovie.OriginalTitle = Result.OriginalTitle
         End If
 
+        'OriginalLanguage (ISO 639-1 code, e.g. "fr")
+        If Not String.IsNullOrEmpty(Result.OriginalLanguage) Then nMovie.OriginalLanguage = Result.OriginalLanguage
+
         If bwTMDB.CancellationPending Then Return Nothing
 
         'Plot
@@ -1056,6 +1059,9 @@ Public Class Scraper
         If filteredOptions.bMainOriginalTitle Then
             nTVShow.OriginalTitle = Result.OriginalName
         End If
+
+        'OriginalLanguage (ISO 639-1 code, e.g. "fr")
+        If Not String.IsNullOrEmpty(Result.OriginalLanguage) Then nTVShow.OriginalLanguage = Result.OriginalLanguage
 
         If bwTMDB.CancellationPending Then Return Nothing
 

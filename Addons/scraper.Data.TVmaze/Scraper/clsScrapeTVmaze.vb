@@ -316,6 +316,9 @@ Namespace TVmazes
                 nTVShow.Title = GetString(jShow("name"))
             End If
 
+            'OriginalLanguage (language name, e.g. "English")
+            nTVShow.OriginalLanguage = GetString(jShow("language"))
+
             If bwTVmaze.CancellationPending Then Return Nothing
 
             'Seasons and Episodes
