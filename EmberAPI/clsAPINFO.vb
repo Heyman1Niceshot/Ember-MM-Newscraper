@@ -46,6 +46,9 @@ Public Class NFO
     ''' </remarks>
     Public Shared Function MergeDataScraperResults_Movie(ByVal DBMovie As Database.DBElement, ByVal ScrapedList As List(Of MediaContainers.Movie), ByVal ScrapeType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions) As Database.DBElement
 
+        'locked ratings are kept, but an empty list can still be filled by all scrapers
+        Dim bKeepRatings As Boolean = Master.eSettings.MovieLockRating AndAlso DBMovie.Movie.RatingsSpecified
+
         'protects the first scraped result against overwriting
         Dim new_Actors As Boolean = False
         Dim new_Certification As Boolean = False
@@ -253,7 +256,7 @@ Public Class NFO
             End If
 
             'Ratings
-            If ScrapeOptions.bMainRating AndAlso scrapedmovie.RatingsSpecified AndAlso Master.eSettings.MovieScraperRating Then
+            If Not bKeepRatings AndAlso ScrapeOptions.bMainRating AndAlso scrapedmovie.RatingsSpecified AndAlso Master.eSettings.MovieScraperRating Then
                 'remove old entries that cannot be assigned to a source
                 DBMovie.Movie.Ratings.Items.RemoveAll(Function(f) f.Type = "default")
                 'add new ratings
@@ -454,6 +457,9 @@ Public Class NFO
     ''' </remarks>
     Public Shared Function MergeDataScraperResults_TV(ByVal DBTV As Database.DBElement, ByVal ScrapedList As List(Of MediaContainers.TVShow), ByVal ScrapeType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal withEpisodes As Boolean) As Database.DBElement
 
+        'locked ratings are kept, but an empty list can still be filled by all scrapers
+        Dim bKeepRatings As Boolean = Master.eSettings.TVLockShowRating AndAlso DBTV.TVShow.RatingsSpecified
+
         'protects the first scraped result against overwriting
         Dim new_Actors As Boolean = False
         Dim new_Certification As Boolean = False
@@ -614,7 +620,7 @@ Public Class NFO
             End If
 
             'Ratings
-            If ScrapeOptions.bMainRating AndAlso scrapedshow.RatingsSpecified AndAlso Master.eSettings.TVScraperShowRating Then
+            If Not bKeepRatings AndAlso ScrapeOptions.bMainRating AndAlso scrapedshow.RatingsSpecified AndAlso Master.eSettings.TVScraperShowRating Then
                 'remove old entries that cannot be assigned to a source
                 DBTV.TVShow.Ratings.Items.RemoveAll(Function(f) f.Type = "default")
                 'add new ratings
@@ -841,9 +847,15 @@ Public Class NFO
                             Next
                         Else
                             'no local episode found -> add it as "missing" episode
-                            Dim mEpisode As New Database.DBElement(Enums.ContentType.TVEpisode) With {.TVEpisode = New MediaContainers.EpisodeDetails With {.Episode = iEpisode, .Season = iSeason}}
+                            'if it's already known as "missing", update that entry instead of replacing it
+                            Dim lstKnownMissing = DBTV.Episodes.Where(Function(f) f.IDSpecified AndAlso Not f.FilenameSpecified AndAlso Not f.FilenameIDSpecified AndAlso
+                                                                          f.TVEpisode.Episode = iEpisode AndAlso f.TVEpisode.Season = iSeason).ToList
+                            Dim bIsKnown As Boolean = lstKnownMissing.Count = 1
+                            Dim mEpisode As Database.DBElement = If(bIsKnown, lstKnownMissing(0),
+                                New Database.DBElement(Enums.ContentType.TVEpisode) With {.TVEpisode = New MediaContainers.EpisodeDetails With {.Episode = iEpisode, .Season = iSeason}})
                             mEpisode = Master.DB.Load_TVShowInfoIntoDBElement(mEpisode, DBTV)
                             MergeDataScraperResults_TVEpisode(mEpisode, ScrapedEpisodeList, ScrapeOptions)
+                            If bIsKnown Then Continue For
                             If mEpisode.TVEpisode.TitleSpecified Then
                                 DBTV.Episodes.Add(mEpisode)
                             Else
@@ -946,6 +958,9 @@ Public Class NFO
     ''' 2014/09/01 Cocotus - First implementation: Moved all global lock settings in various data scrapers to this function, only apply them once and not in every data scraper module! Should be more maintainable!
     ''' </remarks>
     Private Shared Function MergeDataScraperResults_TVEpisode(ByRef DBTVEpisode As Database.DBElement, ByVal ScrapedList As List(Of MediaContainers.EpisodeDetails), ByVal ScrapeOptions As Structures.ScrapeOptions) As Database.DBElement
+
+        'locked ratings are kept, but an empty list can still be filled by all scrapers
+        Dim bKeepRatings As Boolean = Master.eSettings.TVLockEpisodeRating AndAlso DBTVEpisode.TVEpisode.RatingsSpecified
 
         'protects the first scraped result against overwriting
         Dim new_Actors As Boolean = False
@@ -1061,7 +1076,7 @@ Public Class NFO
             End If
 
             'Ratings
-            If ScrapeOptions.bMainRating AndAlso scrapedepisode.RatingsSpecified AndAlso Master.eSettings.TVScraperEpisodeRating Then
+            If Not bKeepRatings AndAlso ScrapeOptions.bMainRating AndAlso scrapedepisode.RatingsSpecified AndAlso Master.eSettings.TVScraperEpisodeRating Then
                 'remove old entries that cannot be assigned to a source
                 DBTVEpisode.TVEpisode.Ratings.Items.RemoveAll(Function(f) f.Type = "default")
                 'add new ratings
@@ -2155,6 +2170,34 @@ Public Class NFO
         Next
     End Sub
 
+    Private Shared Sub WriteNFO(ByVal sPath As String, ByVal xmlSer As XmlSerializer, ByVal oContent As Object)
+        Using ms As New MemoryStream
+            Using xmlSW As New StreamWriter(ms, New UTF8Encoding(False))
+                xmlSer.Serialize(xmlSW, oContent)
+            End Using
+            WriteNFO(sPath, ms.ToArray)
+        End Using
+    End Sub
+    ''' <summary>
+    ''' Writes the NFO, but leaves the file alone if nothing has changed
+    ''' </summary>
+    Private Shared Sub WriteNFO(ByVal sPath As String, ByVal bData As Byte())
+        If FileUtils.Common.HasSameContent(sPath, bData) Then Return
+
+        Dim fAtt As FileAttributes? = Nothing
+        If File.Exists(sPath) Then
+            Dim fAttOld As FileAttributes = File.GetAttributes(sPath)
+            Try
+                File.SetAttributes(sPath, FileAttributes.Normal)
+                fAtt = fAttOld
+            Catch ex As Exception
+                'keep the attributes as they are
+            End Try
+        End If
+        File.WriteAllBytes(sPath, bData)
+        If fAtt.HasValue Then File.SetAttributes(sPath, fAtt.Value)
+    End Sub
+
     Public Shared Sub SaveToNFO_Movie(ByRef tDBElement As Database.DBElement, ByVal ForceFileCleanup As Boolean)
         Try
             Try
@@ -2175,8 +2218,6 @@ Public Class NFO
 
                 Dim xmlSer As New XmlSerializer(GetType(MediaContainers.Movie))
                 Dim doesExist As Boolean = False
-                Dim fAtt As New FileAttributes
-                Dim fAttWritable As Boolean = True
 
                 'YAMJ support
                 If Master.eSettings.MovieUseYAMJ AndAlso Master.eSettings.MovieNFOYAMJ Then
@@ -2200,21 +2241,10 @@ Public Class NFO
 
                     doesExist = File.Exists(a)
                     If Not doesExist OrElse (Not CBool(File.GetAttributes(a) And FileAttributes.ReadOnly)) Then
-                        If doesExist Then
-                            fAtt = File.GetAttributes(a)
-                            Try
-                                File.SetAttributes(a, FileAttributes.Normal)
-                            Catch ex As Exception
-                                fAttWritable = False
-                            End Try
-                        End If
                         'keep the tags Ember doesn't know (e.g. Kodi's video version tags) from the NFO we are replacing
                         tMovie.UnknownElements = If(doesExist, GetUnknownElements(Of MediaContainers.Movie)(a, Function(f) f.UnknownElements), Nothing)
-                        Using xmlSW As New StreamWriter(a)
-                            tDBElement.NfoPath = a
-                            xmlSer.Serialize(xmlSW, tMovie)
-                        End Using
-                        If doesExist And fAttWritable Then File.SetAttributes(a, fAtt)
+                        tDBElement.NfoPath = a
+                        WriteNFO(a, xmlSer, tMovie)
                     End If
                 Next
             End If
@@ -2239,8 +2269,6 @@ Public Class NFO
 
                 Dim xmlSer As New XmlSerializer(GetType(MediaContainers.Movieset))
                 Dim doesExist As Boolean = False
-                Dim fAtt As New FileAttributes
-                Dim fAttWritable As Boolean = True
 
                 For Each a In FileUtils.GetFilenameList.MovieSet(tDBElement, Enums.ModifierType.MainNFO)
                     'If Not Master.eSettings.GeneralOverwriteNfo Then
@@ -2249,19 +2277,8 @@ Public Class NFO
 
                     doesExist = File.Exists(a)
                     If Not doesExist OrElse (Not CBool(File.GetAttributes(a) And FileAttributes.ReadOnly)) Then
-                        If doesExist Then
-                            fAtt = File.GetAttributes(a)
-                            Try
-                                File.SetAttributes(a, FileAttributes.Normal)
-                            Catch ex As Exception
-                                fAttWritable = False
-                            End Try
-                        End If
-                        Using xmlSW As New StreamWriter(a)
-                            tDBElement.NfoPath = a
-                            xmlSer.Serialize(xmlSW, tDBElement.MovieSet)
-                        End Using
-                        If doesExist And fAttWritable Then File.SetAttributes(a, fAtt)
+                        tDBElement.NfoPath = a
+                        WriteNFO(a, xmlSer, tDBElement.MovieSet)
                     End If
                 Next
             End If
@@ -2280,8 +2297,6 @@ Public Class NFO
                 Dim xmlSer As New XmlSerializer(GetType(MediaContainers.EpisodeDetails))
 
                 Dim doesExist As Boolean = False
-                Dim fAtt As New FileAttributes
-                Dim fAttWritable As Boolean = True
                 Dim EpList As New List(Of MediaContainers.EpisodeDetails)
                 Dim sBuilder As New StringBuilder
 
@@ -2299,16 +2314,6 @@ Public Class NFO
 
                     doesExist = File.Exists(a)
                     If Not doesExist OrElse (Not CBool(File.GetAttributes(a) And FileAttributes.ReadOnly)) Then
-
-                        If doesExist Then
-                            fAtt = File.GetAttributes(a)
-                            Try
-                                File.SetAttributes(a, FileAttributes.Normal)
-                            Catch ex As Exception
-                                fAttWritable = False
-                            End Try
-                        End If
-
                         Using SQLCommand As SQLite.SQLiteCommand = Master.DB.MyVideosDBConn.CreateCommand()
                             SQLCommand.CommandText = "SELECT idEpisode FROM episode WHERE idEpisode <> (?) AND idFile IN (SELECT idFile FROM files WHERE strFilename = (?)) ORDER BY Episode"
                             Dim parID As SQLite.SQLiteParameter = SQLCommand.Parameters.Add("parID", DbType.Int64, 0, "idEpisode")
@@ -2369,12 +2374,9 @@ Public Class NFO
                             tDBElement.NfoPath = a
 
                             If sBuilder.Length > 0 Then
-                                Using fSW As New StreamWriter(a)
-                                    fSW.Write(sBuilder.ToString)
-                                End Using
+                                WriteNFO(a, New UTF8Encoding(False).GetBytes(sBuilder.ToString))
                             End If
                         End Using
-                        If doesExist And fAttWritable Then File.SetAttributes(a, fAtt)
                     End If
                 Next
             End If
@@ -2463,8 +2465,6 @@ Public Class NFO
 
                 Dim xmlSer As New XmlSerializer(GetType(MediaContainers.TVShow))
                 Dim doesExist As Boolean = False
-                Dim fAtt As New FileAttributes
-                Dim fAttWritable As Boolean = True
 
                 'Boxee support
                 If Master.eSettings.TVUseBoxee Then
@@ -2497,24 +2497,11 @@ Public Class NFO
 
                     doesExist = File.Exists(a)
                     If Not doesExist OrElse (Not CBool(File.GetAttributes(a) And FileAttributes.ReadOnly)) Then
-
-                        If doesExist Then
-                            fAtt = File.GetAttributes(a)
-                            Try
-                                File.SetAttributes(a, FileAttributes.Normal)
-                            Catch ex As Exception
-                                fAttWritable = False
-                            End Try
-                        End If
-
                         'keep the tags Ember doesn't know from the NFO we are replacing
                         tTVShow.UnknownElements = If(doesExist, GetUnknownElements(Of MediaContainers.TVShow)(a, Function(f) f.UnknownElements), Nothing)
-                        Using xmlSW As New StreamWriter(a)
-                            tDBElement.NfoPath = a
-                            xmlSer.Serialize(xmlSW, tTVShow)
-                        End Using
+                        tDBElement.NfoPath = a
+                        WriteNFO(a, xmlSer, tTVShow)
 
-                        If doesExist And fAttWritable Then File.SetAttributes(a, fAtt)
                     End If
                 Next
             End If

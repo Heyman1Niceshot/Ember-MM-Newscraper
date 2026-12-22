@@ -81,9 +81,25 @@ Public Class Scraper
     Private strPosterURL As String = String.Empty
     Private strCookieHeaders As String = String.Empty
     Private strUserAgent As String = String.Empty
+    Private swCookieAge As Stopwatch = Nothing
+
+    'IMDb blocks the whole connection, so all scrapers have to wait
+    Private Shared ReadOnly objPauseLock As New Object
+    Private Shared dtPausedUntil As Date = Date.MinValue
     Private _SpecialSettings As IMDB_Data.SpecialSettings
 
 #End Region 'Fields
+
+#Region "Nested Types"
+
+    Private Class PageResult
+        Public Property Document As HtmlDocument
+        Public Property IsChallenge As Boolean
+        Public Property RetryAfter As TimeSpan?
+        Public Property StatusCode As Integer
+    End Class
+
+#End Region 'Nested Types
 
 #Region "Enumerations"
 
@@ -1444,7 +1460,33 @@ Public Class Scraper
         Return False
     End Function
 
+    Private Shared Function IsPaused() As Boolean
+        SyncLock objPauseLock
+            If Date.UtcNow >= dtPausedUntil Then Return False
+            logger.Trace(String.Format("[IMDB] [IsPaused] Skipped, IMDb is asked again in {0} seconds", Math.Ceiling((dtPausedUntil - Date.UtcNow).TotalSeconds)))
+            Return True
+        End SyncLock
+    End Function
+    ''' <summary>
+    ''' Stop asking IMDb for a while, because more requests only make a block last longer
+    ''' </summary>
+    ''' <param name="tsPause">Default pause</param>
+    ''' <param name="tsRetryAfter">Pause that IMDb has asked for, if any</param>
+    Private Shared Sub Pause(ByVal strReason As String, ByVal tsPause As TimeSpan, ByVal tsRetryAfter As TimeSpan?)
+        If tsRetryAfter.HasValue AndAlso tsRetryAfter.Value > tsPause Then tsPause = tsRetryAfter.Value
+        If tsPause > TimeSpan.FromDays(1) Then tsPause = TimeSpan.FromDays(1)
+        SyncLock objPauseLock
+            If Date.UtcNow.Add(tsPause) > dtPausedUntil Then dtPausedUntil = Date.UtcNow.Add(tsPause)
+        End SyncLock
+        logger.Warn(String.Format("[IMDB] [Pause] {0}. IMDb is skipped for {1} minutes", strReason, Math.Ceiling(tsPause.TotalMinutes)))
+    End Sub
+
     Private Sub RetrieveIMDBcookies(ByRef strCookieHeaders As String)
+        If IsPaused() Then
+            strCookieHeaders = String.Empty
+            Return
+        End If
+
         Dim url As String = "https://www.imdb.com"
         Dim browserSelected As New List(Of String)
 
@@ -1481,6 +1523,7 @@ Public Class Scraper
 
             'strCookieHeaders = ExtractCookiesAntiBotTest(browserDriver, url)
             strCookieHeaders = ExtractCookies(browserDriver, url)
+            swCookieAge = Stopwatch.StartNew
 
         Catch ex As Exception
             strCookieHeaders = ""
@@ -1648,10 +1691,29 @@ Public Class Scraper
     End Function
 
     Private Function GetHtmlDocumentWithCookieHeader(ByVal cookieHeader As String, ByVal strUrl As String) As HtmlDocument
-        Return GetAsyncHtmlDocumentWithCookieHeader(cookieHeader, strUrl).GetAwaiter.GetResult()
+        If IsPaused() Then Return Nothing
+
+        Dim nPage As PageResult = GetAsyncHtmlDocumentWithCookieHeader(cookieHeader, strUrl).GetAwaiter.GetResult()
+
+        'the cookies may just have expired, so try it once with new ones
+        If nPage.IsChallenge AndAlso swCookieAge IsNot Nothing AndAlso swCookieAge.Elapsed.TotalMinutes > 1 Then
+            logger.Trace("[IMDB] [GetHtmlDocumentWithCookieHeader] Cookies are no longer accepted, getting new ones")
+            RetrieveIMDBcookies(strCookieHeaders)
+            If Not String.IsNullOrEmpty(strCookieHeaders) Then nPage = GetAsyncHtmlDocumentWithCookieHeader(strCookieHeaders, strUrl).GetAwaiter.GetResult()
+        End If
+
+        If nPage.IsChallenge Then
+            strCookieHeaders = String.Empty
+            Pause("IMDb wants to check for a real browser", TimeSpan.FromMinutes(5), nPage.RetryAfter)
+        ElseIf nPage.StatusCode = 429 Then
+            Pause("Too many requests", TimeSpan.FromMinutes(1), nPage.RetryAfter)
+        End If
+
+        Return nPage.Document
     End Function
 
-    Async Function GetAsyncHtmlDocumentWithCookieHeader(ByVal cookieHeader As String, ByVal strUrl As String) As Threading.Tasks.Task(Of HtmlDocument)
+    Private Async Function GetAsyncHtmlDocumentWithCookieHeader(ByVal cookieHeader As String, ByVal strUrl As String) As Threading.Tasks.Task(Of PageResult)
+        Dim nPage As New PageResult
         Dim handler As New HttpClientHandler() With {
             .AutomaticDecompression = DecompressionMethods.GZip Or DecompressionMethods.Deflate,
             .UseCookies = False,
@@ -1673,22 +1735,34 @@ Public Class Scraper
 
                     logger.Trace(String.Format("[IMDB] [GetAsyncHtmlDocumentWithCookieHeader] Status: {0} {1} {2}", CInt(response.StatusCode), response.StatusCode.ToString(), response.RequestMessage.RequestUri.AbsoluteUri))
 
+                    nPage.StatusCode = CInt(response.StatusCode)
+                    'Amazon's firewall answers with this header (and usually status 202) instead of the page
+                    nPage.IsChallenge = response.Headers.Contains("x-amzn-waf-action") OrElse response.StatusCode.Equals(HttpStatusCode.Accepted)
+                    If response.Headers.RetryAfter IsNot Nothing Then
+                        If response.Headers.RetryAfter.Delta.HasValue Then
+                            nPage.RetryAfter = response.Headers.RetryAfter.Delta
+                        ElseIf response.Headers.RetryAfter.Date.HasValue Then
+                            nPage.RetryAfter = response.Headers.RetryAfter.Date.Value - DateTimeOffset.UtcNow
+                        End If
+                    End If
+
                     If response.StatusCode.Equals(HttpStatusCode.OK) Then
                         Dim html As String = Await response.Content.ReadAsStringAsync().ConfigureAwait(False)
 
                         If String.IsNullOrWhiteSpace(html) Then
                             logger.Trace(String.Format("[IMDB] [GetAsyncHtmlDocumentWithCookieHeader] Empty HTML response for URL ""{0}""", strUrl))
-                            Return Nothing
+                            Return nPage
                         Else
                             'Parse HTML normally via htmlagilitypack
                             Dim htmlresult As New HtmlDocument()
                             htmlresult.LoadHtml(html)
 
-                            Return htmlresult
+                            nPage.Document = htmlresult
+                            Return nPage
                         End If
                     Else
                         logger.Trace(String.Format("[IMDB] [GetAsyncHtmlDocumentWithCookieHeader] Failed for URL ""{0}"" with status {1} {2}", strUrl, CInt(response.StatusCode), response.StatusCode.ToString()))
-                        Return Nothing
+                        Return nPage
                     End If
                 End Using
             End Using

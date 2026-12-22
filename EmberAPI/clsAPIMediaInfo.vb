@@ -33,6 +33,14 @@ Public Class MediaInfo
 
     Private Handle As IntPtr
     Private UseAnsi As Boolean
+    'result of Bin\EmberMediaInfo.exe, or Nothing while MediaInfo.dll is used directly
+    Private Result As MediaInfoResult
+    Private ForceScan As Boolean
+    Private IsCancelled As Func(Of Boolean)
+
+    'files with one of these extensions hold all their streams themselves, so a result stays valid until the file is changed
+    Private Shared ReadOnly CacheableExtensions As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase) From {
+        ".avi", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ts", ".webm", ".wmv"}
 
 #End Region 'Fields
 
@@ -76,7 +84,9 @@ Public Class MediaInfo
         Return Nothing
     End Function
 
-    Public Shared Sub UpdateMediaInfo(ByRef miMovie As Database.DBElement)
+    ''' <param name="ForceScan">Scan the file even if there is a saved result</param>
+    ''' <param name="IsCancelled">Optional. The scan is stopped as soon as this returns True</param>
+    Public Shared Sub UpdateMediaInfo(ByRef miMovie As Database.DBElement, Optional ByVal ForceScan As Boolean = False, Optional ByVal IsCancelled As Func(Of Boolean) = Nothing)
         Try
             'DON'T clear it out
             'miMovie.Movie.FileInfo = New MediaInfo.Fileinfo
@@ -85,7 +95,7 @@ Public Class MediaInfo
             Dim pExt As String = Path.GetExtension(miMovie.Filename).ToLower
             If Master.CanScanDiscImage OrElse Not (pExt = ".iso" OrElse
                pExt = ".img" OrElse pExt = ".bin" OrElse pExt = ".cue" OrElse pExt = ".nrg" OrElse pExt = ".rar") Then
-                Dim MI As New MediaInfo
+                Dim MI As New MediaInfo With {.ForceScan = ForceScan, .IsCancelled = IsCancelled}
                 'MI.GetMIFromPath(miMovie.Movie.FileInfo, miMovie.Filename, False)
                 MI.GetMIFromPath(tinfo, miMovie.Filename, False)
                 If tinfo.StreamDetails.Video.Count > 0 OrElse tinfo.StreamDetails.Audio.Count > 0 OrElse tinfo.StreamDetails.Subtitle.Count > 0 Then
@@ -148,7 +158,9 @@ Public Class MediaInfo
         End Try
     End Sub
 
-    Public Shared Sub UpdateTVMediaInfo(ByRef miTV As Database.DBElement)
+    ''' <param name="ForceScan">Scan the file even if there is a saved result</param>
+    ''' <param name="IsCancelled">Optional. The scan is stopped as soon as this returns True</param>
+    Public Shared Sub UpdateTVMediaInfo(ByRef miTV As Database.DBElement, Optional ByVal ForceScan As Boolean = False, Optional ByVal IsCancelled As Func(Of Boolean) = Nothing)
         Try
             'DON't clear it out
             'miTV.TVEp.FileInfo = New MediaInfo.Fileinfo
@@ -157,7 +169,7 @@ Public Class MediaInfo
             Dim pExt As String = Path.GetExtension(miTV.Filename).ToLower
             If Master.CanScanDiscImage OrElse Not (pExt = ".iso" OrElse
                pExt = ".img" OrElse pExt = ".bin" OrElse pExt = ".cue" OrElse pExt = ".nrg" OrElse pExt = ".rar") Then
-                Dim MI As New MediaInfo
+                Dim MI As New MediaInfo With {.ForceScan = ForceScan, .IsCancelled = IsCancelled}
                 'MI.GetMIFromPath(miTV.TVEp.FileInfo, miTV.Filename, True)
                 MI.GetMIFromPath(tinfo, miTV.Filename, False)
                 If tinfo.StreamDetails.Video.Count > 0 OrElse tinfo.StreamDetails.Audio.Count > 0 OrElse tinfo.StreamDetails.Subtitle.Count > 0 Then
@@ -427,9 +439,12 @@ Public Class MediaInfo
     End Function
 
     Private Sub Close()
-        MediaInfo_Close(Handle)
-        MediaInfo_Delete(Handle)
-        Handle = Nothing
+        If Result Is Nothing Then
+            MediaInfo_Close(Handle)
+            MediaInfo_Delete(Handle)
+            Handle = Nothing
+        End If
+        Result = Nothing
     End Sub
 
     Private Function ConvertAFormat(ByVal sCodecID As String, ByVal sFormat As String, ByVal sCodecHint As String, ByVal sProfile As String) As String
@@ -558,6 +573,7 @@ Public Class MediaInfo
     End Function
 
     Private Function Count_Get(ByVal StreamKind As StreamKind, Optional ByVal StreamNumber As UInteger = UInteger.MaxValue) As Integer
+        If Result IsNot Nothing Then Return Result.Count(StreamKind)
         If StreamNumber = UInteger.MaxValue Then
             Return MediaInfo_Count_Get(Handle, CType(StreamKind, UIntPtr), CType(-1, IntPtr))
         Else
@@ -582,6 +598,7 @@ Public Class MediaInfo
     End Function
 
     Private Function Get_(ByVal StreamKind As StreamKind, ByVal StreamNumber As Integer, ByVal Parameter As String, Optional ByVal KindOfInfo As InfoKind = InfoKind.Text, Optional ByVal KindOfSearch As InfoKind = InfoKind.Name) As String
+        If Result IsNot Nothing Then Return Result.GetValue(StreamKind, StreamNumber, Parameter)
         If UseAnsi Then
             Dim Parameter_Ptr As IntPtr = Marshal.StringToHGlobalAnsi(Parameter)
             Dim ToReturn As String = Marshal.PtrToStringAnsi(MediaInfoA_Get(Handle, CType(StreamKind, UIntPtr), CType(StreamNumber, UIntPtr), Parameter_Ptr, CType(KindOfInfo, UIntPtr), CType(KindOfSearch, UIntPtr)))
@@ -592,7 +609,15 @@ Public Class MediaInfo
         End If
     End Function
 
-    Private Sub Open(ByVal FileName As String)
+    Private Sub Open(ByVal FileName As String, Optional ByVal UseCache As Boolean = False)
+        If File.Exists(MediaInfoProcess.ExecutablePath) Then
+            Result = MediaInfoProcess.Scan(FileName, UseCache, ForceScan, IsCancelled)
+            Return
+        End If
+
+        logger.Warn(String.Format("[MediaInfo] ""{0}"" is missing, so Ember scans the file itself", MediaInfoProcess.ExecutablePath))
+        Handle = MediaInfo_New()
+        UseAnsi = Not Master.isWindows
         If UseAnsi Then
             Dim FileName_Ptr As IntPtr = Marshal.StringToHGlobalAnsi(FileName)
             MediaInfoA_Open(Handle, FileName_Ptr)
@@ -610,16 +635,7 @@ Public Class MediaInfo
         'The whole content of this function is a strip of of the "big" ScanMI function. It is used to scan IFO files of VIDEO_TS media to retrieve language info
         Dim fiOut As New MediaContainers.Fileinfo
 
-        Handle = MediaInfo_New()
-
-        If Master.isWindows Then
-            UseAnsi = False
-        Else
-            UseAnsi = True
-        End If
-
         Open(IFOPath)
-
 
         'Audio Scan
         Dim AudioStreams As Integer
@@ -780,15 +796,7 @@ Public Class MediaInfo
                 End If
 
                 If Not sPath = String.Empty Then
-                    Handle = MediaInfo_New()
-
-                    If Master.isWindows Then
-                        UseAnsi = False
-                    Else
-                        UseAnsi = True
-                    End If
-
-                    Open(sPath)
+                    Open(sPath, CacheableExtensions.Contains(sExt) AndAlso Not FileUtils.Common.isBDRip(sPath))
 
                     VideoStreams = Count_Get(StreamKind.Visual)
                     AudioStreams = Count_Get(StreamKind.Audio)

@@ -56,6 +56,9 @@ Public Class frmMain
     Private fScanner As New Scanner
     Private fTaskManager As New TaskManager
 
+    Private IsSavingTVShow As Boolean = False
+    Private CloseAfterSavingTVShow As Boolean = False
+
     Private TaskList As New List(Of Task)
     Private TasksDone As Boolean = True
 
@@ -773,12 +776,14 @@ Public Class frmMain
             If dgvMovies.SelectedRows.Count = 1 Then
                 Dim ScrapeModifiers As New Structures.ScrapeModifiers
                 Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.MainMeta, True)
+                ScrapeModifiers.ForceMediaInfo = True
                 CreateScrapeList_Movie(Enums.ScrapeType.SelectedAuto, Master.DefaultOptions_Movie, ScrapeModifiers)
             End If
         ElseIf currMainTabTag.ContentType = Enums.ContentType.TV Then
             If dgvTVEpisodes.SelectedRows.Count = 1 AndAlso currTV.FilenameSpecified Then
                 Dim ScrapeModifiers As New Structures.ScrapeModifiers
                 Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.EpisodeMeta, True)
+                ScrapeModifiers.ForceMediaInfo = True
                 CreateScrapeList_TVEpisode(Enums.ScrapeType.SelectedAuto, Master.DefaultOptions_TV, ScrapeModifiers)
             End If
         End If
@@ -1519,7 +1524,7 @@ Public Class frmMain
                 If Master.eSettings.MovieScraperMetaDataScan AndAlso tScrapeItem.ScrapeModifiers.MainMeta Then
                     bwMovieScraper.ReportProgress(-3, String.Concat(Master.eLang.GetString(140, "Scanning Meta Data"), ":"))
                     logger.Trace(String.Format("[Movie Scraper] [UpdateMediaInfo] [{0}]", DBScrapeMovie.Movie.Title))
-                    MediaInfo.UpdateMediaInfo(DBScrapeMovie)
+                    MediaInfo.UpdateMediaInfo(DBScrapeMovie, tScrapeItem.ScrapeModifiers.ForceMediaInfo, Function() bwMovieScraper.CancellationPending)
                 End If
                 If bwMovieScraper.CancellationPending Then Exit For
 
@@ -1940,9 +1945,11 @@ Public Class frmMain
                     bwTVScraper.ReportProgress(-3, String.Concat(Master.eLang.GetString(140, "Scanning Meta Data"), ":"))
                     For Each tEpisode In DBScrapeShow.Episodes.Where(Function(f) f.FilenameSpecified)
                         logger.Trace(String.Format("[TVScraper] [UpdateTVMediaInfo] [{0}]", tEpisode.TVEpisode.Title))
-                        MediaInfo.UpdateTVMediaInfo(tEpisode)
+                        MediaInfo.UpdateTVMediaInfo(tEpisode, tScrapeItem.ScrapeModifiers.ForceMediaInfo, Function() bwTVScraper.CancellationPending)
+                        If bwTVScraper.CancellationPending Then Exit For
                     Next
                 End If
+                If bwTVScraper.CancellationPending Then Exit For
 
                 If Not (Args.ScrapeType = Enums.ScrapeType.SingleScrape) Then
                     ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.ScraperMulti_TVShow, Nothing, Nothing, False, DBScrapeShow)
@@ -1990,7 +1997,7 @@ Public Class frmMain
             SetControlsEnabled(True)
         Else
             If dgvTVEpisodes.SelectedRows.Count > 0 Then
-                DataGridView_SelectRow_TVEpisode(dgvTVShows.SelectedRows(0).Index)
+                DataGridView_SelectRow_TVEpisode(dgvTVEpisodes.SelectedRows(0).Index)
             Else
                 ClearInfo()
             End If
@@ -2063,7 +2070,7 @@ Public Class frmMain
             If Not Cancelled Then
                 If Master.eSettings.TVScraperMetaDataScan AndAlso tScrapeItem.ScrapeModifiers.EpisodeMeta Then
                     logger.Trace(String.Format("[TVScraper] [UpdateTVMediaInfo] [{0}]", DBScrapeEpisode.TVEpisode.Title))
-                    MediaInfo.UpdateTVMediaInfo(DBScrapeEpisode)
+                    MediaInfo.UpdateTVMediaInfo(DBScrapeEpisode, tScrapeItem.ScrapeModifiers.ForceMediaInfo, Function() bwTVEpisodeScraper.CancellationPending)
                 End If
                 If bwTVEpisodeScraper.CancellationPending Then Exit For
 
@@ -5295,6 +5302,7 @@ Public Class frmMain
                     'Functions.SetScraperMod(Enums.ModType.Subtitles, True)
                 Case "MetaData" 'Metadata - need to add this column to the view.
                     Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.MainMeta, True)
+                    ScrapeModifiers.ForceMediaInfo = True
             End Select
             If Master.eSettings.MovieClickScrapeAsk Then
                 CreateScrapeList_Movie(Enums.ScrapeType.SelectedAsk, Master.DefaultOptions_Movie, ScrapeModifiers)
@@ -6467,6 +6475,7 @@ Public Class frmMain
                     'Functions.SetScraperMod(Enums.ModType.Subtitles, True)
                 Case "MetaData" 'Metadata - need to add this column to the view.
                     Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.EpisodeMeta, True)
+                    ScrapeModifiers.ForceMediaInfo = True
             End Select
             If Master.eSettings.TVGeneralClickScrapeAsk Then
                 CreateScrapeList_TVEpisode(Enums.ScrapeType.SelectedAsk, Master.DefaultOptions_TV, ScrapeModifiers)
@@ -8199,8 +8208,7 @@ Public Class frmMain
                         DBTVShow = dEditTVShow.Result
                         ModulesManager.Instance.RunGeneric(EventType, Nothing, Nothing, False, DBTVShow)
                         tslLoading.Text = String.Concat(Master.eLang.GetString(399, "Downloading and Saving Contents into Database"), ":")
-                        Master.DB.Save_TVShow(DBTVShow, False, True, True, True)
-                        RefreshRow_TVShow(DBTVShow.ID)
+                        If Save_TVShow(DBTVShow) Then RefreshRow_TVShow(DBTVShow.ID)
                     Case DialogResult.Retry
                         Dim ScrapeModifiers As New Structures.ScrapeModifiers
                         Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.All, True)
@@ -8217,6 +8225,70 @@ Public Class frmMain
         End If
         SetControlsEnabled(True)
     End Sub
+
+    ''' <summary>
+    ''' Saves a TV show with all seasons and episodes in the background, so the window stays responsive and can show the progress
+    ''' </summary>
+    ''' <returns><c>True</c> if the TV show was saved</returns>
+    Private Function Save_TVShow(ByVal DBTVShow As Database.DBElement) As Boolean
+        Dim exError As Exception = Nothing
+
+        IsSavingTVShow = True
+        SetControlsEnabled(False, True)
+        scMain.Enabled = False
+        Try
+            tspbLoading.Style = ProgressBarStyle.Marquee
+            tslLoading.Visible = True
+            tspbLoading.Visible = True
+
+            'a running task writes to the same database, let it finish first
+            While fTaskManager.IsBusy
+                Application.DoEvents()
+                Threading.Thread.Sleep(50)
+            End While
+
+            Using bwSaveTVShow As New System.ComponentModel.BackgroundWorker With {.WorkerReportsProgress = True}
+                AddHandler bwSaveTVShow.DoWork,
+                    Sub(sender, e)
+                        Master.DB.Save_TVShow(DBTVShow, False, True, True, True,
+                                              Sub(iDone, iSteps) bwSaveTVShow.ReportProgress(0, Tuple.Create(iDone, iSteps)))
+                    End Sub
+                AddHandler bwSaveTVShow.ProgressChanged,
+                    Sub(sender, e)
+                        Dim tProgress = DirectCast(e.UserState, Tuple(Of Integer, Integer))
+                        tspbLoading.Style = ProgressBarStyle.Continuous
+                        tspbLoading.Value = 0
+                        tspbLoading.Maximum = tProgress.Item2
+                        tspbLoading.Value = tProgress.Item1
+                    End Sub
+                AddHandler bwSaveTVShow.RunWorkerCompleted, Sub(sender, e) exError = e.Error
+                bwSaveTVShow.RunWorkerAsync()
+
+                While bwSaveTVShow.IsBusy
+                    Application.DoEvents()
+                    Threading.Thread.Sleep(20)
+                End While
+            End Using
+        Finally
+            IsSavingTVShow = False
+            scMain.Enabled = True
+            tslLoading.Visible = False
+            tspbLoading.Visible = False
+        End Try
+
+        If exError IsNot Nothing Then
+            logger.Error(exError, String.Format("[Save_TVShow] ""{0}"" could not be saved", DBTVShow.TVShow.Title))
+            Notifications.NewNotification(Notifications.Type.Error, "TV show not saved",
+                                          String.Format("{0}{1}The library was not changed, but some NFO or image files may be. See the log for details.", DBTVShow.TVShow.Title, Environment.NewLine))
+        End If
+
+        If CloseAfterSavingTVShow Then
+            CloseAfterSavingTVShow = False
+            BeginInvoke(Sub() Close())
+        End If
+
+        Return exError Is Nothing
+    End Function
 
     Private Sub EnableFilters_Movies(ByVal isEnabled As Boolean)
         btnClearFilters_Movies.Enabled = isEnabled
@@ -10294,6 +10366,14 @@ Public Class frmMain
     ''' <param name="e"></param>
     ''' <remarks></remarks>
     Private Sub frmMain_FormClosing(ByVal sender As Object, ByVal e As FormClosingEventArgs) Handles MyBase.FormClosing
+
+        If IsSavingTVShow Then
+            'the window is closed as soon as the TV show is saved, see Save_TVShow
+            e.Cancel = True
+            CloseAfterSavingTVShow = True
+            SetStatus("Ember will close when the TV show is saved.")
+            Return
+        End If
 
         Try
             Dim doSave As Boolean = True
@@ -12744,6 +12824,7 @@ Public Class frmMain
             sModifier.MainKeyart = ScrapeModifiers.MainKeyart AndAlso KeyartAllowed
             sModifier.MainLandscape = ScrapeModifiers.MainLandscape AndAlso LandscapeAllowed
             sModifier.MainMeta = ScrapeModifiers.MainMeta
+            sModifier.ForceMediaInfo = ScrapeModifiers.ForceMediaInfo
             sModifier.MainNFO = ScrapeModifiers.MainNFO
             sModifier.MainPoster = ScrapeModifiers.MainPoster AndAlso PosterAllowed
             'sModifier.MainSubtitles = ScrapeModifier.MainSubtitles AndAlso SubtitlesAllowed
@@ -13099,6 +13180,7 @@ Public Class frmMain
             sModifier.EpisodeActorThumbs = ScrapeModifiers.EpisodeActorThumbs AndAlso EpisodeActorThumbsAllowed
             sModifier.EpisodeFanart = ScrapeModifiers.EpisodeFanart AndAlso EpisodeFanartAllowed
             sModifier.EpisodeMeta = ScrapeModifiers.EpisodeMeta AndAlso EpisodeMetaAllowed
+            sModifier.ForceMediaInfo = ScrapeModifiers.ForceMediaInfo
             sModifier.EpisodeNFO = ScrapeModifiers.EpisodeNFO
             sModifier.EpisodePoster = ScrapeModifiers.EpisodePoster AndAlso EpisodePosterAllowed
             sModifier.MainActorthumbs = ScrapeModifiers.MainActorthumbs AndAlso MainActorThumbsAllowed
@@ -13277,6 +13359,7 @@ Public Class frmMain
             sModifier.EpisodeActorThumbs = ScrapeModifiers.EpisodeActorThumbs AndAlso ActorThumbsAllowed
             sModifier.EpisodeFanart = ScrapeModifiers.EpisodeFanart AndAlso FanartAllowed
             sModifier.EpisodeMeta = ScrapeModifiers.EpisodeMeta
+            sModifier.ForceMediaInfo = ScrapeModifiers.ForceMediaInfo
             sModifier.EpisodeNFO = ScrapeModifiers.EpisodeNFO
             sModifier.EpisodePoster = ScrapeModifiers.EpisodePoster AndAlso PosterAllowed
 
@@ -18273,6 +18356,7 @@ Public Class frmMain
     End Sub
 
     Private Sub tmrRunTasks_Tick(ByVal sender As Object, ByVal e As EventArgs) Handles tmrRunTasks.Tick
+        If IsSavingTVShow Then Return 'try again with the next tick
         tmrRunTasks.Enabled = False
         TasksDone = False
         While TaskList.Count > 0
