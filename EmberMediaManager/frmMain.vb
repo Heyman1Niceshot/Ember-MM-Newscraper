@@ -776,12 +776,14 @@ Public Class frmMain
             If dgvMovies.SelectedRows.Count = 1 Then
                 Dim ScrapeModifiers As New Structures.ScrapeModifiers
                 Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.MainMeta, True)
+                ScrapeModifiers.ForceMediaInfo = True
                 CreateScrapeList_Movie(Enums.ScrapeType.SelectedAuto, Master.DefaultOptions_Movie, ScrapeModifiers)
             End If
         ElseIf currMainTabTag.ContentType = Enums.ContentType.TV Then
             If dgvTVEpisodes.SelectedRows.Count = 1 AndAlso currTV.FilenameSpecified Then
                 Dim ScrapeModifiers As New Structures.ScrapeModifiers
                 Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.EpisodeMeta, True)
+                ScrapeModifiers.ForceMediaInfo = True
                 CreateScrapeList_TVEpisode(Enums.ScrapeType.SelectedAuto, Master.DefaultOptions_TV, ScrapeModifiers)
             End If
         End If
@@ -1522,7 +1524,7 @@ Public Class frmMain
                 If Master.eSettings.MovieScraperMetaDataScan AndAlso tScrapeItem.ScrapeModifiers.MainMeta Then
                     bwMovieScraper.ReportProgress(-3, String.Concat(Master.eLang.GetString(140, "Scanning Meta Data"), ":"))
                     logger.Trace(String.Format("[Movie Scraper] [UpdateMediaInfo] [{0}]", DBScrapeMovie.Movie.Title))
-                    MediaInfo.UpdateMediaInfo(DBScrapeMovie)
+                    MediaInfo.UpdateMediaInfo(DBScrapeMovie, tScrapeItem.ScrapeModifiers.ForceMediaInfo, Function() bwMovieScraper.CancellationPending)
                 End If
                 If bwMovieScraper.CancellationPending Then Exit For
 
@@ -1943,9 +1945,11 @@ Public Class frmMain
                     bwTVScraper.ReportProgress(-3, String.Concat(Master.eLang.GetString(140, "Scanning Meta Data"), ":"))
                     For Each tEpisode In DBScrapeShow.Episodes.Where(Function(f) f.FilenameSpecified)
                         logger.Trace(String.Format("[TVScraper] [UpdateTVMediaInfo] [{0}]", tEpisode.TVEpisode.Title))
-                        MediaInfo.UpdateTVMediaInfo(tEpisode)
+                        MediaInfo.UpdateTVMediaInfo(tEpisode, tScrapeItem.ScrapeModifiers.ForceMediaInfo, Function() bwTVScraper.CancellationPending)
+                        If bwTVScraper.CancellationPending Then Exit For
                     Next
                 End If
+                If bwTVScraper.CancellationPending Then Exit For
 
                 If Not (Args.ScrapeType = Enums.ScrapeType.SingleScrape) Then
                     ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.ScraperMulti_TVShow, Nothing, Nothing, False, DBScrapeShow)
@@ -2066,7 +2070,7 @@ Public Class frmMain
             If Not Cancelled Then
                 If Master.eSettings.TVScraperMetaDataScan AndAlso tScrapeItem.ScrapeModifiers.EpisodeMeta Then
                     logger.Trace(String.Format("[TVScraper] [UpdateTVMediaInfo] [{0}]", DBScrapeEpisode.TVEpisode.Title))
-                    MediaInfo.UpdateTVMediaInfo(DBScrapeEpisode)
+                    MediaInfo.UpdateTVMediaInfo(DBScrapeEpisode, tScrapeItem.ScrapeModifiers.ForceMediaInfo, Function() bwTVEpisodeScraper.CancellationPending)
                 End If
                 If bwTVEpisodeScraper.CancellationPending Then Exit For
 
@@ -5298,6 +5302,7 @@ Public Class frmMain
                     'Functions.SetScraperMod(Enums.ModType.Subtitles, True)
                 Case "MetaData" 'Metadata - need to add this column to the view.
                     Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.MainMeta, True)
+                    ScrapeModifiers.ForceMediaInfo = True
             End Select
             If Master.eSettings.MovieClickScrapeAsk Then
                 CreateScrapeList_Movie(Enums.ScrapeType.SelectedAsk, Master.DefaultOptions_Movie, ScrapeModifiers)
@@ -6470,6 +6475,7 @@ Public Class frmMain
                     'Functions.SetScraperMod(Enums.ModType.Subtitles, True)
                 Case "MetaData" 'Metadata - need to add this column to the view.
                     Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.EpisodeMeta, True)
+                    ScrapeModifiers.ForceMediaInfo = True
             End Select
             If Master.eSettings.TVGeneralClickScrapeAsk Then
                 CreateScrapeList_TVEpisode(Enums.ScrapeType.SelectedAsk, Master.DefaultOptions_TV, ScrapeModifiers)
@@ -12818,6 +12824,7 @@ Public Class frmMain
             sModifier.MainKeyart = ScrapeModifiers.MainKeyart AndAlso KeyartAllowed
             sModifier.MainLandscape = ScrapeModifiers.MainLandscape AndAlso LandscapeAllowed
             sModifier.MainMeta = ScrapeModifiers.MainMeta
+            sModifier.ForceMediaInfo = ScrapeModifiers.ForceMediaInfo
             sModifier.MainNFO = ScrapeModifiers.MainNFO
             sModifier.MainPoster = ScrapeModifiers.MainPoster AndAlso PosterAllowed
             'sModifier.MainSubtitles = ScrapeModifier.MainSubtitles AndAlso SubtitlesAllowed
@@ -13173,6 +13180,7 @@ Public Class frmMain
             sModifier.EpisodeActorThumbs = ScrapeModifiers.EpisodeActorThumbs AndAlso EpisodeActorThumbsAllowed
             sModifier.EpisodeFanart = ScrapeModifiers.EpisodeFanart AndAlso EpisodeFanartAllowed
             sModifier.EpisodeMeta = ScrapeModifiers.EpisodeMeta AndAlso EpisodeMetaAllowed
+            sModifier.ForceMediaInfo = ScrapeModifiers.ForceMediaInfo
             sModifier.EpisodeNFO = ScrapeModifiers.EpisodeNFO
             sModifier.EpisodePoster = ScrapeModifiers.EpisodePoster AndAlso EpisodePosterAllowed
             sModifier.MainActorthumbs = ScrapeModifiers.MainActorthumbs AndAlso MainActorThumbsAllowed
@@ -13351,6 +13359,7 @@ Public Class frmMain
             sModifier.EpisodeActorThumbs = ScrapeModifiers.EpisodeActorThumbs AndAlso ActorThumbsAllowed
             sModifier.EpisodeFanart = ScrapeModifiers.EpisodeFanart AndAlso FanartAllowed
             sModifier.EpisodeMeta = ScrapeModifiers.EpisodeMeta
+            sModifier.ForceMediaInfo = ScrapeModifiers.ForceMediaInfo
             sModifier.EpisodeNFO = ScrapeModifiers.EpisodeNFO
             sModifier.EpisodePoster = ScrapeModifiers.EpisodePoster AndAlso PosterAllowed
 
