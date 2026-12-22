@@ -85,7 +85,7 @@ Public Class Database
         Dim ID As Long = -1
 
         Using SQLcommand_select_actors As SQLiteCommand = _myvideosDBConn.CreateCommand()
-            SQLcommand_select_actors.CommandText = String.Format("SELECT idActor FROM actors WHERE strActor LIKE ?", strActor)
+            SQLcommand_select_actors.CommandText = "SELECT idActor FROM actors WHERE strActor LIKE ? ORDER BY idActor LIMIT 1;"
             Dim par_select_actors_strActor As SQLiteParameter = SQLcommand_select_actors.Parameters.Add("par_select_actors_strActor", DbType.String, 0, "strActor")
             par_select_actors_strActor.Value = strActor
             Using SQLreader As SQLiteDataReader = SQLcommand_select_actors.ExecuteReader()
@@ -623,10 +623,13 @@ Public Class Database
                     SQLcommand.CommandText = "DELETE FROM episode WHERE idShow NOT IN (SELECT idShow FROM tvshow);"
                     SQLcommand.ExecuteNonQuery()
                     logger.Info("Removing episodes with orphaned paths")
-                    SQLcommand.CommandText = "DELETE FROM episode WHERE NOT EXISTS (SELECT files.idFile FROM files WHERE files.idFile = episode.idFile OR episode.idFile = -1)"
+                    ' Keep the missing-episode sentinel when any file row exists, including
+                    ' the legacy empty-files-table behavior. Separating the OR allows a PK lookup.
+                    SQLcommand.CommandText = "DELETE FROM episode WHERE NOT EXISTS (SELECT 1 FROM files WHERE files.idFile = episode.idFile) AND (episode.idFile IS NOT -1 OR NOT EXISTS (SELECT 1 FROM files));"
                     SQLcommand.ExecuteNonQuery()
                     logger.Info("Removing orphaned paths")
-                    SQLcommand.CommandText = "DELETE FROM files WHERE NOT EXISTS (SELECT episode.idFile FROM episode WHERE episode.idFile = files.idFile AND NOT episode.idFile = -1)"
+                    ' Build the referenced file set once instead of scanning episodes for every file.
+                    SQLcommand.CommandText = "DELETE FROM files WHERE idFile NOT IN (SELECT idFile FROM episode WHERE idFile <> -1);"
                     SQLcommand.ExecuteNonQuery()
                 End Using
 
@@ -647,6 +650,12 @@ Public Class Database
                 SQLcommand.ExecuteNonQuery()
                 logger.Info("Cleaning actorlinktvshow table")
                 SQLcommand.CommandText = "DELETE FROM actorlinktvshow WHERE NOT EXISTS (SELECT 1 FROM tvshow WHERE tvshow.idShow = actorlinktvshow.idShow)"
+                SQLcommand.ExecuteNonQuery()
+                logger.Info("Cleaning gueststarlinkepisode table")
+                SQLcommand.CommandText = "DELETE FROM gueststarlinkepisode WHERE NOT EXISTS (SELECT 1 FROM episode WHERE episode.idEpisode = gueststarlinkepisode.idEpisode)"
+                SQLcommand.ExecuteNonQuery()
+                logger.Info("Cleaning creatorlinktvshow table")
+                SQLcommand.CommandText = "DELETE FROM creatorlinktvshow WHERE NOT EXISTS (SELECT 1 FROM tvshow WHERE tvshow.idShow = creatorlinktvshow.idShow)"
                 SQLcommand.ExecuteNonQuery()
                 logger.Info("Cleaning countrylinkmovie table")
                 SQLcommand.CommandText = "DELETE FROM countrylinkmovie WHERE idMovie NOT IN (SELECT idMovie FROM movie);"
@@ -687,7 +696,7 @@ Public Class Database
                                                        "WHERE NOT EXISTS (SELECT 1 FROM genrelinkmovie WHERE genrelinkmovie.idGenre = genre.idGenre) ",
                                                          "AND NOT EXISTS (SELECT 1 FROM genrelinktvshow WHERE genrelinktvshow.idGenre = genre.idGenre)")
                 SQLcommand.ExecuteNonQuery()
-                logger.Info("Cleaning actor table of actors, directors and writers")
+                logger.Info("Cleaning actor table of actors, directors, writers, guest stars and creators")
                 SQLcommand.CommandText = String.Concat("DELETE FROM actors ",
                                                        "WHERE NOT EXISTS (SELECT 1 FROM actorlinkmovie WHERE actorlinkmovie.idActor = actors.idActor) ",
                                                          "AND NOT EXISTS (SELECT 1 FROM directorlinkmovie WHERE directorlinkmovie.idDirector = actors.idActor) ",
@@ -696,7 +705,9 @@ Public Class Database
                                                          "AND NOT EXISTS (SELECT 1 FROM actorlinkepisode WHERE actorlinkepisode.idActor = actors.idActor) ",
                                                          "AND NOT EXISTS (SELECT 1 FROM directorlinktvshow WHERE directorlinktvshow.idDirector = actors.idActor) ",
                                                          "AND NOT EXISTS (SELECT 1 FROM directorlinkepisode WHERE directorlinkepisode.idDirector = actors.idActor) ",
-                                                         "AND NOT EXISTS (SELECT 1 FROM writerlinkepisode WHERE writerlinkepisode.idWriter = actors.idActor)")
+                                                         "AND NOT EXISTS (SELECT 1 FROM writerlinkepisode WHERE writerlinkepisode.idWriter = actors.idActor) ",
+                                                         "AND NOT EXISTS (SELECT 1 FROM gueststarlinkepisode WHERE gueststarlinkepisode.idActor = actors.idActor) ",
+                                                         "AND NOT EXISTS (SELECT 1 FROM creatorlinktvshow WHERE creatorlinktvshow.idActor = actors.idActor)")
                 SQLcommand.ExecuteNonQuery()
                 logger.Info("Cleaning country table")
                 SQLcommand.CommandText = "DELETE FROM country WHERE NOT EXISTS (SELECT 1 FROM countrylinkmovie WHERE countrylinkmovie.idCountry = country.idCountry)"
@@ -1187,8 +1198,26 @@ Public Class Database
             Close_MyVideos()
             File.Delete(MyVideosDBFile)
         End Try
+
+        If _myvideosDBConn IsNot Nothing AndAlso _myvideosDBConn.State = ConnectionState.Open Then
+            Create_LookupIndex("ix_actors_name", "actors(strActor COLLATE NOCASE)")
+            Create_LookupIndex("ix_episode_missing", "episode(idShow, Season, Episode) WHERE idFile = -1")
+        End If
         Return isNew
     End Function
+    ''' <summary>
+    ''' Adds an index that speeds up saving. It changes no data, so older versions can still use the database
+    ''' </summary>
+    Private Sub Create_LookupIndex(ByVal name As String, ByVal definition As String)
+        Try
+            Using command As SQLiteCommand = _myvideosDBConn.CreateCommand()
+                command.CommandText = String.Format("CREATE INDEX IF NOT EXISTS {0} ON {1};", name, definition)
+                command.ExecuteNonQuery()
+            End Using
+        Catch ex As SQLiteException
+            logger.Warn(ex, String.Format("[Database] Index ""{0}"" could not be created, saving will be slower", name))
+        End Try
+    End Sub
 
     Private Function Convert_ContentTypeToMediaType(contentType As Enums.ContentType) As String
         Select Case contentType
@@ -2775,6 +2804,7 @@ Public Class Database
 
                     With _TVDB.TVEpisode
                         If Not DBNull.Value.Equals(SQLreader("Title")) Then .Title = SQLreader("Title").ToString
+                        If Not DBNull.Value.Equals(SQLreader("OriginalTitle")) Then .OriginalTitle = SQLreader("OriginalTitle").ToString
                         If Not DBNull.Value.Equals(SQLreader("Season")) Then .Season = Convert.ToInt32(SQLreader("Season"))
                         If Not DBNull.Value.Equals(SQLreader("Episode")) Then .Episode = Convert.ToInt32(SQLreader("Episode"))
                         If Not DBNull.Value.Equals(SQLreader("DisplaySeason")) Then .DisplaySeason = Convert.ToInt32(SQLreader("DisplaySeason"))
@@ -2806,7 +2836,7 @@ Public Class Database
 
         'Actors
         Using SQLcommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
-            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, C.url FROM actorlinkepisode AS A ",
+            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, B.strIMDB, B.strTMDB, C.url FROM actorlinkepisode AS A ",
                                                    "INNER JOIN actors AS B ON (A.idActor = B.idActor) ",
                                                    "LEFT OUTER JOIN art AS C ON (B.idActor = C.media_id AND C.media_type = 'actor' AND C.type = 'thumb') ",
                                                    "WHERE A.idEpisode = ", _TVDB.ID, " ",
@@ -2819,7 +2849,9 @@ Public Class Database
                         .Name = SQLreader("strActor").ToString,
                         .Role = SQLreader("strRole").ToString,
                         .LocalFilePath = SQLreader("url").ToString,
-                        .URLOriginal = SQLreader("strThumb").ToString
+                        .URLOriginal = SQLreader("strThumb").ToString,
+                        .IMDB = SQLreader("strIMDB").ToString,
+                        .TMDB = SQLreader("strTMDB").ToString
                     }
                     _TVDB.TVEpisode.Actors.Add(person)
                 End While
@@ -2850,7 +2882,7 @@ Public Class Database
 
         'Guest Stars
         Using SQLcommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
-            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, C.url FROM gueststarlinkepisode AS A ",
+            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, B.strIMDB, B.strTMDB, C.url FROM gueststarlinkepisode AS A ",
                                                    "INNER JOIN actors AS B ON (A.idActor = B.idActor) ",
                                                    "LEFT OUTER JOIN art AS C ON (B.idActor = C.media_id AND C.media_type = 'actor' AND C.type = 'thumb') ",
                                                    "WHERE A.idEpisode = ", _TVDB.ID, " ",
@@ -2863,7 +2895,9 @@ Public Class Database
                         .Name = SQLreader("strActor").ToString,
                         .Role = SQLreader("strRole").ToString,
                         .LocalFilePath = SQLreader("url").ToString,
-                        .URLOriginal = SQLreader("strThumb").ToString
+                        .URLOriginal = SQLreader("strThumb").ToString,
+                        .IMDB = SQLreader("strIMDB").ToString,
+                        .TMDB = SQLreader("strTMDB").ToString
                     }
                     _TVDB.TVEpisode.GuestStars.Add(person)
                 End While
@@ -4701,11 +4735,30 @@ Public Class Database
     ''' <param name="dbElement">Database.DBElement object to save to the database</param>
     ''' <param name="batchMode">Is the function already part of a transaction?</param>
     ''' <param name="toDisk">Create NFO and Images</param>
-    Public Function Save_TVShow(ByRef dbElement As DBElement, ByVal batchMode As Boolean, ByVal toNFO As Boolean, ByVal toDisk As Boolean, ByVal withEpisodes As Boolean) As DBElement
+    ''' <param name="progress">Optional callback that gets the number of finished steps and the number of all steps</param>
+    Public Function Save_TVShow(ByRef dbElement As DBElement, ByVal batchMode As Boolean, ByVal toNFO As Boolean, ByVal toDisk As Boolean, ByVal withEpisodes As Boolean, Optional ByVal progress As Action(Of Integer, Integer) = Nothing) As DBElement
         If dbElement.TVShow Is Nothing Then Return dbElement
 
-        Dim sqlTransaction As SQLiteTransaction = Nothing
-        If Not batchMode Then sqlTransaction = _myvideosDBConn.BeginTransaction()
+        If batchMode Then
+            Write_TVShow(dbElement, toNFO, toDisk, withEpisodes, progress)
+        Else
+            'an unfinished transaction is rolled back by Using, so a failed save can't block the database
+            Using sqlTransaction As SQLiteTransaction = _myvideosDBConn.BeginTransaction()
+                Write_TVShow(dbElement, toNFO, toDisk, withEpisodes, progress)
+                sqlTransaction.Commit()
+            End Using
+        End If
+
+        If Not dbElement.IDSpecified Then Return dbElement
+
+        ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.Sync_TVShow, Nothing, Nothing, False, dbElement)
+
+        Return dbElement
+    End Function
+
+    Private Sub Write_TVShow(ByVal dbElement As DBElement, ByVal toNFO As Boolean, ByVal toDisk As Boolean, ByVal withEpisodes As Boolean, ByVal progress As Action(Of Integer, Integer))
+        Dim iStepsDone As Integer = 0
+        Dim iSteps As Integer = 1 + If(dbElement.SeasonsSpecified, dbElement.Seasons.Count, 0) + If(withEpisodes AndAlso dbElement.EpisodesSpecified, dbElement.Episodes.Count, 0)
 
         Using sqlCommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
             sqlCommand.CommandText = "INSERT OR REPLACE INTO tvshow ("
@@ -4847,8 +4900,7 @@ Public Class Database
                         logger.Error("Something very wrong here: SaveTVShowToDB", dbElement.ToString, "Error")
                         dbElement.ID = -1
                         dbElement.ShowID = dbElement.ID
-                        Return dbElement
-                        Exit Function
+                        Return
                     End If
                 End Using
             Else
@@ -4935,10 +4987,15 @@ Public Class Database
             End If
         End Using
 
+        iStepsDone += 1
+        progress?.Invoke(iStepsDone, iSteps)
+
         'save season informations
         If dbElement.SeasonsSpecified Then
             For Each nSeason As DBElement In dbElement.Seasons
                 Save_TVSeason(nSeason, True, True, True)
+                iStepsDone += 1
+                progress?.Invoke(iStepsDone, iSteps)
             Next
             Delete_Invalid_TVSeasons(dbElement.Seasons, dbElement.ID, True)
         End If
@@ -4946,19 +5003,82 @@ Public Class Database
         'save episode informations
         If withEpisodes AndAlso dbElement.EpisodesSpecified Then
             For Each nEpisode As DBElement In dbElement.Episodes
-                Save_TVEpisode(nEpisode, True, True, True, False, True)
+                If Not IsUnchangedMissingEpisode(nEpisode) Then Save_TVEpisode(nEpisode, True, True, True, False, True)
+                iStepsDone += 1
+                progress?.Invoke(iStepsDone, iSteps)
             Next
             Delete_Invalid_TVEpisodes(dbElement.Episodes, dbElement.ID, True)
         End If
 
         'delete empty seasons after saving all known episodes
         Delete_Empty_TVSeasons(dbElement.ID, True)
+    End Sub
+    ''' <summary>
+    ''' Checks if a "missing" episode (no local file) is already stored exactly like this, so it doesn't have to be written again
+    ''' </summary>
+    Private Function IsUnchangedMissingEpisode(ByVal dbElement As DBElement) As Boolean
+        If dbElement.TVEpisode Is Nothing OrElse Not dbElement.IDSpecified OrElse
+            dbElement.FilenameSpecified OrElse dbElement.FilenameIDSpecified OrElse
+            Not dbElement.TVEpisode.DateAddedSpecified Then Return False
 
-        If Not batchMode Then sqlTransaction.Commit()
+        'there must be exactly one entry for this episode number, it must be this one, and saving must not change its flags
+        Using sqlCommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
+            sqlCommand.CommandText = String.Format("SELECT idEpisode, New, HasSub FROM episode WHERE idShow = {0} AND Season = {1} AND Episode = {2} AND idFile = -1;",
+                                                   dbElement.ShowID, dbElement.TVEpisode.Season, dbElement.TVEpisode.Episode)
+            Using sqlReader As SQLiteDataReader = sqlCommand.ExecuteReader()
+                If Not sqlReader.Read Then Return False
+                If Not Convert.ToInt64(sqlReader("idEpisode")) = dbElement.ID Then Return False
+                If sqlReader("New") Is DBNull.Value OrElse Convert.ToBoolean(sqlReader("New")) Then Return False
+                If sqlReader("HasSub") Is DBNull.Value OrElse Convert.ToBoolean(sqlReader("HasSub")) Then Return False
+                If sqlReader.Read Then Return False
+            End Using
+        End Using
 
-        ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.Sync_TVShow, Nothing, Nothing, False, dbElement)
+        Dim dbStored As DBElement = Load_TVEpisode(dbElement.ID, False)
+        If HasStreamsOrSubtitles(dbElement) OrElse HasStreamsOrSubtitles(dbStored) Then Return False
 
-        Return dbElement
+        Dim nNew As MediaContainers.EpisodeDetails = dbElement.TVEpisode
+        Dim nOld As MediaContainers.EpisodeDetails = dbStored.TVEpisode
+
+        Return dbElement.NfoPath = dbStored.NfoPath AndAlso
+            dbElement.VideoSource = dbStored.VideoSource AndAlso
+            dbElement.Source.ID = dbStored.Source.ID AndAlso
+            dbElement.IsMark = dbStored.IsMark AndAlso
+            dbElement.IsLock = dbStored.IsLock AndAlso
+            dbElement.ImagesContainer.Poster.LocalFilePath = dbStored.ImagesContainer.Poster.LocalFilePath AndAlso
+            dbElement.ImagesContainer.Fanart.LocalFilePath = dbStored.ImagesContainer.Fanart.LocalFilePath AndAlso
+            nNew.Title = nOld.Title AndAlso
+            nNew.OriginalTitle = nOld.OriginalTitle AndAlso
+            nNew.DisplaySeason = nOld.DisplaySeason AndAlso
+            nNew.DisplayEpisode = nOld.DisplayEpisode AndAlso
+            nNew.Aired = nOld.Aired AndAlso
+            nNew.Plot = nOld.Plot AndAlso
+            nNew.Playcount = nOld.Playcount AndAlso
+            nNew.DateAdded = nOld.DateAdded AndAlso
+            nNew.Runtime = nOld.Runtime AndAlso
+            nNew.SubEpisode = nOld.SubEpisode AndAlso
+            nNew.LastPlayed = nOld.LastPlayed AndAlso
+            nNew.UserRating = nOld.UserRating AndAlso
+            nNew.UserNote = nOld.UserNote AndAlso
+            nNew.Credits.SequenceEqual(nOld.Credits) AndAlso
+            nNew.Directors.SequenceEqual(nOld.Directors) AndAlso
+            nNew.Actors.Select(AddressOf GetPersonKey).SequenceEqual(nOld.Actors.Select(AddressOf GetPersonKey)) AndAlso
+            nNew.GuestStars.Select(AddressOf GetPersonKey).SequenceEqual(nOld.GuestStars.Select(AddressOf GetPersonKey)) AndAlso
+            nNew.UniqueIDs.Items.Select(Function(f) Tuple.Create(f.Type, f.Value, f.IsDefault)).SequenceEqual(
+                nOld.UniqueIDs.Items.Select(Function(f) Tuple.Create(f.Type, f.Value, f.IsDefault))) AndAlso
+            nNew.Ratings.Items.Select(Function(f) Tuple.Create(f.Type, f.Value, f.Max, f.Votes, f.IsDefault)).SequenceEqual(
+                nOld.Ratings.Items.Select(Function(f) Tuple.Create(f.Type, f.Value, f.Max, f.Votes, f.IsDefault)))
+    End Function
+
+    Private Shared Function HasStreamsOrSubtitles(ByVal dbElement As DBElement) As Boolean
+        With dbElement.TVEpisode.FileInfo.StreamDetails
+            Return .Video.Count > 0 OrElse .Audio.Count > 0 OrElse .Subtitle.Count > 0 OrElse
+                (dbElement.Subtitles IsNot Nothing AndAlso dbElement.Subtitles.Count > 0)
+        End With
+    End Function
+
+    Private Shared Function GetPersonKey(ByVal person As MediaContainers.Person) As Tuple(Of String, String, String, String, String, String)
+        Return Tuple.Create(person.Name, person.Role, person.URLOriginal, person.LocalFilePath, person.IMDB, person.TMDB)
     End Function
 
     Private Sub Set_ArtForItem(ByVal mediaId As Long, ByVal MediaType As String, ByVal artType As String, ByVal url As String)

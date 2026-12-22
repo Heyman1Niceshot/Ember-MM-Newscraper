@@ -46,6 +46,9 @@ Public Class NFO
     ''' </remarks>
     Public Shared Function MergeDataScraperResults_Movie(ByVal DBMovie As Database.DBElement, ByVal ScrapedList As List(Of MediaContainers.Movie), ByVal ScrapeType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions) As Database.DBElement
 
+        'locked ratings are kept, but an empty list can still be filled by all scrapers
+        Dim bKeepRatings As Boolean = Master.eSettings.MovieLockRating AndAlso DBMovie.Movie.RatingsSpecified
+
         'protects the first scraped result against overwriting
         Dim new_Actors As Boolean = False
         Dim new_Certification As Boolean = False
@@ -253,7 +256,7 @@ Public Class NFO
             End If
 
             'Ratings
-            If ScrapeOptions.bMainRating AndAlso scrapedmovie.RatingsSpecified AndAlso Master.eSettings.MovieScraperRating Then
+            If Not bKeepRatings AndAlso ScrapeOptions.bMainRating AndAlso scrapedmovie.RatingsSpecified AndAlso Master.eSettings.MovieScraperRating Then
                 'remove old entries that cannot be assigned to a source
                 DBMovie.Movie.Ratings.Items.RemoveAll(Function(f) f.Type = "default")
                 'add new ratings
@@ -454,6 +457,9 @@ Public Class NFO
     ''' </remarks>
     Public Shared Function MergeDataScraperResults_TV(ByVal DBTV As Database.DBElement, ByVal ScrapedList As List(Of MediaContainers.TVShow), ByVal ScrapeType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal withEpisodes As Boolean) As Database.DBElement
 
+        'locked ratings are kept, but an empty list can still be filled by all scrapers
+        Dim bKeepRatings As Boolean = Master.eSettings.TVLockShowRating AndAlso DBTV.TVShow.RatingsSpecified
+
         'protects the first scraped result against overwriting
         Dim new_Actors As Boolean = False
         Dim new_Certification As Boolean = False
@@ -614,7 +620,7 @@ Public Class NFO
             End If
 
             'Ratings
-            If ScrapeOptions.bMainRating AndAlso scrapedshow.RatingsSpecified AndAlso Master.eSettings.TVScraperShowRating Then
+            If Not bKeepRatings AndAlso ScrapeOptions.bMainRating AndAlso scrapedshow.RatingsSpecified AndAlso Master.eSettings.TVScraperShowRating Then
                 'remove old entries that cannot be assigned to a source
                 DBTV.TVShow.Ratings.Items.RemoveAll(Function(f) f.Type = "default")
                 'add new ratings
@@ -841,9 +847,15 @@ Public Class NFO
                             Next
                         Else
                             'no local episode found -> add it as "missing" episode
-                            Dim mEpisode As New Database.DBElement(Enums.ContentType.TVEpisode) With {.TVEpisode = New MediaContainers.EpisodeDetails With {.Episode = iEpisode, .Season = iSeason}}
+                            'if it's already known as "missing", update that entry instead of replacing it
+                            Dim lstKnownMissing = DBTV.Episodes.Where(Function(f) f.IDSpecified AndAlso Not f.FilenameSpecified AndAlso Not f.FilenameIDSpecified AndAlso
+                                                                          f.TVEpisode.Episode = iEpisode AndAlso f.TVEpisode.Season = iSeason).ToList
+                            Dim bIsKnown As Boolean = lstKnownMissing.Count = 1
+                            Dim mEpisode As Database.DBElement = If(bIsKnown, lstKnownMissing(0),
+                                New Database.DBElement(Enums.ContentType.TVEpisode) With {.TVEpisode = New MediaContainers.EpisodeDetails With {.Episode = iEpisode, .Season = iSeason}})
                             mEpisode = Master.DB.Load_TVShowInfoIntoDBElement(mEpisode, DBTV)
                             MergeDataScraperResults_TVEpisode(mEpisode, ScrapedEpisodeList, ScrapeOptions)
+                            If bIsKnown Then Continue For
                             If mEpisode.TVEpisode.TitleSpecified Then
                                 DBTV.Episodes.Add(mEpisode)
                             Else
@@ -946,6 +958,9 @@ Public Class NFO
     ''' 2014/09/01 Cocotus - First implementation: Moved all global lock settings in various data scrapers to this function, only apply them once and not in every data scraper module! Should be more maintainable!
     ''' </remarks>
     Private Shared Function MergeDataScraperResults_TVEpisode(ByRef DBTVEpisode As Database.DBElement, ByVal ScrapedList As List(Of MediaContainers.EpisodeDetails), ByVal ScrapeOptions As Structures.ScrapeOptions) As Database.DBElement
+
+        'locked ratings are kept, but an empty list can still be filled by all scrapers
+        Dim bKeepRatings As Boolean = Master.eSettings.TVLockEpisodeRating AndAlso DBTVEpisode.TVEpisode.RatingsSpecified
 
         'protects the first scraped result against overwriting
         Dim new_Actors As Boolean = False
@@ -1061,7 +1076,7 @@ Public Class NFO
             End If
 
             'Ratings
-            If ScrapeOptions.bMainRating AndAlso scrapedepisode.RatingsSpecified AndAlso Master.eSettings.TVScraperEpisodeRating Then
+            If Not bKeepRatings AndAlso ScrapeOptions.bMainRating AndAlso scrapedepisode.RatingsSpecified AndAlso Master.eSettings.TVScraperEpisodeRating Then
                 'remove old entries that cannot be assigned to a source
                 DBTVEpisode.TVEpisode.Ratings.Items.RemoveAll(Function(f) f.Type = "default")
                 'add new ratings

@@ -178,20 +178,52 @@ Public Class FileManagerExternalModule
         End If
     End Sub
 
-    Sub CopyOrMove(ByVal sourcePath As String, ByVal destinationPath As String, ByVal isDirectory As Boolean, ByVal doMove As Boolean, ByVal title As String)
-        Using dCopy As New dlgCopyFiles
-            dCopy.Show()
-            dCopy.prbStatus.Style = ProgressBarStyle.Marquee
-            dCopy.Text = title
-            dCopy.lblFilename.Text = Path.GetFileNameWithoutExtension(sourcePath)
-            bwCopyOrMove.WorkerReportsProgress = True
-            bwCopyOrMove.WorkerSupportsCancellation = True
-            bwCopyOrMove.RunWorkerAsync(New Arguments With {.DestinationPath = destinationPath, .DoMove = doMove, .IsDirectory = isDirectory, .SourcePath = sourcePath})
-            While bwCopyOrMove.IsBusy
-                Application.DoEvents()
-                Threading.Thread.Sleep(50)
-            End While
-        End Using
+    ''' <summary>
+    ''' Copies or moves a file or directory and waits until it's done
+    ''' </summary>
+    ''' <returns><c>True</c> only if everything has arrived and, for a move, nothing is left at the source</returns>
+    Private Function CopyOrMove(ByVal sourcePath As String, ByVal destinationPath As String, ByVal isDirectory As Boolean, ByVal doMove As Boolean, ByVal title As String) As Boolean
+        Dim exError As Exception = Nothing
+        Dim completedHandler As System.ComponentModel.RunWorkerCompletedEventHandler = Sub(sender, e) exError = e.Error
+
+        AddHandler bwCopyOrMove.RunWorkerCompleted, completedHandler
+        Try
+            Using dCopy As New dlgCopyFiles
+                dCopy.Show()
+                dCopy.prbStatus.Style = ProgressBarStyle.Marquee
+                dCopy.Text = title
+                dCopy.lblFilename.Text = Path.GetFileNameWithoutExtension(sourcePath)
+                bwCopyOrMove.WorkerReportsProgress = True
+                bwCopyOrMove.WorkerSupportsCancellation = True
+                bwCopyOrMove.RunWorkerAsync(New Arguments With {.DestinationPath = destinationPath, .DoMove = doMove, .IsDirectory = isDirectory, .SourcePath = sourcePath})
+                While bwCopyOrMove.IsBusy
+                    Application.DoEvents()
+                    Threading.Thread.Sleep(50)
+                End While
+            End Using
+        Finally
+            RemoveHandler bwCopyOrMove.RunWorkerCompleted, completedHandler
+        End Try
+
+        If exError IsNot Nothing Then
+            logger.Error(exError, String.Format("[MediaFileManager] ""{0}"" could not be {1} to ""{2}""", sourcePath, If(doMove, "moved", "copied"), destinationPath))
+            Return False
+        End If
+
+        Dim destinationExists As Boolean = If(isDirectory, Directory.Exists(destinationPath), File.Exists(destinationPath))
+        Dim sourceExists As Boolean = If(isDirectory, Directory.Exists(sourcePath), File.Exists(sourcePath))
+        If destinationExists AndAlso Not (doMove AndAlso sourceExists) Then Return True
+
+        logger.Error(String.Format("[MediaFileManager] ""{0}"" was not completely {1} to ""{2}""", sourcePath, If(doMove, "moved", "copied"), destinationPath))
+        Return False
+    End Function
+
+    Private Sub ShowFailedNotification(ByVal doMove As Boolean, ByVal failedTitles As List(Of String))
+        If failedTitles.Count = 0 Then Return
+        Notifications.NewNotification(Notifications.Type.Error,
+                                      If(doMove, "Move failed", "Copy failed"),
+                                      String.Format("{0}{1}{2}", String.Join(", ", failedTitles), Environment.NewLine,
+                                                    If(doMove, "Not everything was moved, so it stays in the library. See the log for details.", "Not everything was copied. See the log for details.")))
     End Sub
 
     Sub Disable()
@@ -339,21 +371,23 @@ Public Class FileManagerExternalModule
                     If MessageBox.Show(String.Format(If(doMove, strMove, strCopy),
                                             MediaToWork.Count, dstPath), If(doMove, Master.eLang.GetString(910, "Move"), Master.eLang.GetString(911, "Copy")), MessageBoxButtons.YesNo, MessageBoxIcon.Question) = DialogResult.Yes Then
                         If ContentType = Enums.ContentType.Movie Then
-                            Dim FileDelete As New FileUtils.Delete
+                            Dim lstFailed As New List(Of String)
                             For Each movieID As Long In MediaToWork
                                 Dim mMovie As Database.DBElement = Master.DB.Load_Movie(movieID)
                                 ItemsToWork = FileUtils.Common.GetAllItemsOfDBElement(mMovie)
+                                Dim bFoundItem As Boolean = False
+                                Dim bSuccess As Boolean = True
                                 For Each item In ItemsToWork
+                                    If item.Exists Then bFoundItem = True
                                     If item.Attributes.HasFlag(FileAttributes.Directory) AndAlso item.Exists Then
                                         If _MySettings.TeraCopy Then
                                             mTeraCopy.Sources.Add(item.FullName)
                                         Else
                                             Select Case tMItem.OwnerItem.Tag.ToString
                                                 Case "MOVE"
-                                                    CopyOrMove(item.FullName, Path.Combine(dstPath, item.Name), True, True, Master.eLang.GetString(316, "Moving Movie"))
-                                                    Master.DB.Delete_Movie(movieID, False)
+                                                    If Not CopyOrMove(item.FullName, Path.Combine(dstPath, item.Name), True, True, Master.eLang.GetString(316, "Moving Movie")) Then bSuccess = False
                                                 Case "COPY"
-                                                    CopyOrMove(item.FullName, Path.Combine(dstPath, item.Name), True, False, Master.eLang.GetString(317, "Copying Movie"))
+                                                    If Not CopyOrMove(item.FullName, Path.Combine(dstPath, item.Name), True, False, Master.eLang.GetString(317, "Copying Movie")) Then bSuccess = False
                                             End Select
                                         End If
                                     ElseIf item.Exists Then
@@ -362,18 +396,25 @@ Public Class FileManagerExternalModule
                                         Else
                                             Select Case tMItem.OwnerItem.Tag.ToString
                                                 Case "MOVE"
-                                                    CopyOrMove(item.FullName, Path.Combine(dstPath, item.Name), False, True, Master.eLang.GetString(316, "Moving Movie"))
-                                                    Master.DB.Delete_Movie(movieID, False)
+                                                    If Not CopyOrMove(item.FullName, Path.Combine(dstPath, item.Name), False, True, Master.eLang.GetString(316, "Moving Movie")) Then bSuccess = False
                                                 Case "COPY"
-                                                    CopyOrMove(item.FullName, Path.Combine(dstPath, item.Name), False, False, Master.eLang.GetString(317, "Copying Movie"))
+                                                    If Not CopyOrMove(item.FullName, Path.Combine(dstPath, item.Name), False, False, Master.eLang.GetString(317, "Copying Movie")) Then bSuccess = False
                                             End Select
                                         End If
                                     End If
                                 Next
+                                If Not _MySettings.TeraCopy Then
+                                    If Not bFoundItem OrElse Not bSuccess Then
+                                        lstFailed.Add(mMovie.Movie.Title)
+                                    ElseIf doMove Then
+                                        Master.DB.Delete_Movie(movieID, False)
+                                    End If
+                                End If
                             Next
+                            ShowFailedNotification(doMove, lstFailed)
                             If Not _MySettings.TeraCopy AndAlso doMove Then ModulesManager.Instance.RuntimeObjects.InvokeLoadMedia(New Structures.ScanOrClean With {.Movies = True})
                         ElseIf ContentType = Enums.ContentType.TVShow Then
-                            Dim FileDelete As New FileUtils.Delete
+                            Dim lstFailed As New List(Of String)
                             For Each tShowID As Long In MediaToWork
                                 Dim mShow As Database.DBElement = Master.DB.Load_TVShow(tShowID, False, False)
                                 Dim diShowPath As New DirectoryInfo(mShow.ShowPath)
@@ -383,14 +424,20 @@ Public Class FileManagerExternalModule
                                     Else
                                         Select Case tMItem.OwnerItem.Tag.ToString
                                             Case "MOVE"
-                                                CopyOrMove(diShowPath.FullName, Path.Combine(dstPath, diShowPath.Name), True, True, Master.eLang.GetString(899, "Moving TV Show"))
-                                                Master.DB.Delete_TVShow(tShowID, False)
+                                                If CopyOrMove(diShowPath.FullName, Path.Combine(dstPath, diShowPath.Name), True, True, Master.eLang.GetString(899, "Moving TV Show")) Then
+                                                    Master.DB.Delete_TVShow(tShowID, False)
+                                                Else
+                                                    lstFailed.Add(mShow.TVShow.Title)
+                                                End If
                                             Case "COPY"
-                                                CopyOrMove(diShowPath.FullName, Path.Combine(dstPath, diShowPath.Name), True, False, Master.eLang.GetString(899, "Moving TV Show"))
+                                                If Not CopyOrMove(diShowPath.FullName, Path.Combine(dstPath, diShowPath.Name), True, False, Master.eLang.GetString(899, "Moving TV Show")) Then lstFailed.Add(mShow.TVShow.Title)
                                         End Select
                                     End If
+                                ElseIf Not _MySettings.TeraCopy Then
+                                    lstFailed.Add(mShow.TVShow.Title)
                                 End If
                             Next
+                            ShowFailedNotification(doMove, lstFailed)
                             If Not _MySettings.TeraCopy AndAlso doMove Then ModulesManager.Instance.RuntimeObjects.InvokeLoadMedia(New Structures.ScanOrClean With {.TV = True})
                         End If
                         If _MySettings.TeraCopy Then mTeraCopy.RunTeraCopy()
