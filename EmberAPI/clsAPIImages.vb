@@ -384,19 +384,43 @@ Public Class Images
 
                 'make sure directory exists
                 Directory.CreateDirectory(Directory.GetParent(sPath).FullName)
-                If sPath.Length <= 260 Then
-                    Using fs As New FileStream(sPath, FileMode.Create, FileAccess.Write)
-                        fs.Write(retSave, 0, retSave.Length)
-                        fs.Flush()
-                        fs.Close()
-                    End Using
-                End If
+                If sPath.Length <= 260 Then WriteFileSafely(sPath, retSave)
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
             End Try
         Else
             Throw New ArgumentOutOfRangeException("Looks like MemoryStream is empty")
         End If
+    End Sub
+    ''' <summary>
+    ''' Writes the data to a temporary file first and then swaps it in, so a failed write can't destroy the existing image
+    ''' </summary>
+    Private Shared Sub WriteFileSafely(ByVal sPath As String, ByVal bData As Byte())
+        If FileUtils.Common.HasSameContent(sPath, bData) Then Return
+
+        If Not File.Exists(sPath) Then
+            Try
+                File.WriteAllBytes(sPath, bData)
+            Catch
+                'don't leave a broken image behind
+                If File.Exists(sPath) Then File.Delete(sPath)
+                Throw
+            End Try
+            Return
+        End If
+
+        Dim sTempPath As String = Path.Combine(Path.GetDirectoryName(sPath), Path.GetRandomFileName())
+        Try
+            File.WriteAllBytes(sTempPath, bData)
+            Try
+                File.Replace(sTempPath, sPath, Nothing)
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is PlatformNotSupportedException
+                'some network shares can't swap files. The new image is complete on disk at this point, so copy it over the old one
+                File.Copy(sTempPath, sPath, True)
+            End Try
+        Finally
+            If File.Exists(sTempPath) Then File.Delete(sTempPath)
+        End Try
     End Sub
     ''' <summary>
     ''' Save the image as a Movie image

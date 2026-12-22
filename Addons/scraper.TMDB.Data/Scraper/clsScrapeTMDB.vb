@@ -108,6 +108,11 @@ Public Class Scraper
     Private _Fallback_TVSeason As TMDbLib.Objects.TvShows.TvSeason = Nothing
     Private _Fallback_TVShow As TMDbLib.Objects.TvShows.TvShow = Nothing
 
+    'episodes of whole show scrapes, so a repeated scrape doesn't have to request them again
+    Private Const MaxSavedEpisodes As Integer = 1000
+    Private Shared ReadOnly SavedEpisodeLifetime As TimeSpan = TimeSpan.FromMinutes(5)
+    Private ReadOnly _savedEpisodes As New Dictionary(Of String, SavedEpisode)
+
     Friend WithEvents bwTMDB As New ComponentModel.BackgroundWorker
 
 #End Region 'Fields
@@ -130,6 +135,16 @@ Public Class Scraper
     End Property
 
 #End Region 'Properties
+
+#Region "Nested Types"
+
+    Private Class SavedEpisode
+        Public ReadOnly Property Age As Stopwatch = Stopwatch.StartNew
+        Public Property Episode As TMDbLib.Objects.TvShows.TvEpisode
+        Public Property Summary As String
+    End Class
+
+#End Region 'Nested Types
 
 #Region "Enumerations"
 
@@ -162,6 +177,9 @@ Public Class Scraper
     Public Async Function CreateAPI(ByVal addonSettings As TMDB_Data.SpecialSettings) As Task
         Try
             _addonSettings = addonSettings
+            SyncLock _savedEpisodes
+                _savedEpisodes.Clear()
+            End SyncLock
 
             _client = New TMDbLib.Client.TMDbClient(_addonSettings.APIKey)
             Await _client.GetConfigAsync()
@@ -645,15 +663,59 @@ Public Class Scraper
     End Function
 
     Public Function GetInfo_TVEpisode(ByVal showId As Integer, ByVal seasonNumber As Integer, ByVal episodeNumber As Integer, ByRef filteredOptions As Structures.ScrapeOptions) As MediaContainers.EpisodeDetails
-        _Fallback_TVEpisode = Nothing
-        Dim APIResult As Task(Of TMDbLib.Objects.TvShows.TvEpisode) = Task.Run(Function() _client.GetTvEpisodeAsync(showId, seasonNumber, episodeNumber, TMDbLib.Objects.TvShows.TvEpisodeMethods.Credits Or TMDbLib.Objects.TvShows.TvEpisodeMethods.ExternalIds))
+        Dim Result As TMDbLib.Objects.TvShows.TvEpisode = RequestTVEpisode(showId, seasonNumber, episodeNumber)
+        If Result Is Nothing Then Return Nothing
+        Return ConvertTVEpisode(showId, seasonNumber, episodeNumber, Result, filteredOptions)
+    End Function
 
-        If APIResult Is Nothing OrElse APIResult.Result Is Nothing OrElse APIResult.Result.Id Is Nothing OrElse APIResult.Exception IsNot Nothing Then
+    Private Function RequestTVEpisode(ByVal showId As Integer, ByVal seasonNumber As Integer, ByVal episodeNumber As Integer) As TMDbLib.Objects.TvShows.TvEpisode
+        Dim Result As TMDbLib.Objects.TvShows.TvEpisode = Task.Run(Function() _client.GetTvEpisodeAsync(showId, seasonNumber, episodeNumber, TMDbLib.Objects.TvShows.TvEpisodeMethods.Credits Or TMDbLib.Objects.TvShows.TvEpisodeMethods.ExternalIds)).GetAwaiter.GetResult
+        If Result Is Nothing OrElse Result.Id Is Nothing Then
             _Logger.Error(String.Format("Can't scrape or episode not found: tmdbID={0}, Season{1}, Episode{2}", showId, seasonNumber, episodeNumber))
             Return Nothing
         End If
+        Return Result
+    End Function
+    ''' <summary>
+    ''' Get all episodes of a season, two at a time
+    ''' </summary>
+    ''' <param name="useSaved">Use an episode that was requested in the last few minutes, if its entry in the season list hasn't changed since then</param>
+    Private Function RequestTVEpisodes(ByVal showId As Integer, ByVal seasonEpisodes As IEnumerable(Of TMDbLib.Objects.Search.TvSeasonEpisode), ByVal useSaved As Boolean) As List(Of TMDbLib.Objects.TvShows.TvEpisode)
+        Const RequestsAtATime As Integer = 2
+        Dim lstEpisodes As List(Of TMDbLib.Objects.Search.TvSeasonEpisode) = seasonEpisodes.Where(Function(f) f IsNot Nothing).ToList
+        Dim lstResults As New List(Of TMDbLib.Objects.TvShows.TvEpisode)
 
-        Dim Result As TMDbLib.Objects.TvShows.TvEpisode = APIResult.Result
+        For iIndex As Integer = 0 To lstEpisodes.Count - 1 Step RequestsAtATime
+            Dim lstRequests = lstEpisodes.Skip(iIndex).Take(RequestsAtATime).Select(Function(f) Task.Run(Function() GetSavedOrRequestTVEpisode(showId, f, useSaved))).ToArray
+            lstResults.AddRange(Task.WhenAll(lstRequests).GetAwaiter.GetResult.Where(Function(f) f IsNot Nothing))
+        Next
+        Return lstResults
+    End Function
+
+    Private Function GetSavedOrRequestTVEpisode(ByVal showId As Integer, ByVal seasonEpisode As TMDbLib.Objects.Search.TvSeasonEpisode, ByVal useSaved As Boolean) As TMDbLib.Objects.TvShows.TvEpisode
+        Dim strKey As String = String.Join("|", _client.DefaultLanguage, showId, seasonEpisode.SeasonNumber, seasonEpisode.EpisodeNumber)
+        Dim strSummary As String = Newtonsoft.Json.JsonConvert.SerializeObject(seasonEpisode)
+
+        If useSaved Then
+            SyncLock _savedEpisodes
+                Dim nSaved As SavedEpisode = Nothing
+                If _savedEpisodes.TryGetValue(strKey, nSaved) AndAlso nSaved.Age.Elapsed < SavedEpisodeLifetime AndAlso nSaved.Summary = strSummary Then Return nSaved.Episode
+            End SyncLock
+        End If
+
+        Dim Result As TMDbLib.Objects.TvShows.TvEpisode = RequestTVEpisode(showId, seasonEpisode.SeasonNumber, seasonEpisode.EpisodeNumber)
+        SyncLock _savedEpisodes
+            _savedEpisodes.Remove(strKey)
+            If Result IsNot Nothing Then
+                If _savedEpisodes.Count >= MaxSavedEpisodes Then _savedEpisodes.Remove(_savedEpisodes.OrderByDescending(Function(f) f.Value.Age.Elapsed).First.Key)
+                _savedEpisodes.Add(strKey, New SavedEpisode With {.Episode = Result, .Summary = strSummary})
+            End If
+        End SyncLock
+        Return Result
+    End Function
+
+    Private Function ConvertTVEpisode(ByVal showId As Integer, ByVal seasonNumber As Integer, ByVal episodeNumber As Integer, ByVal Result As TMDbLib.Objects.TvShows.TvEpisode, ByRef filteredOptions As Structures.ScrapeOptions) As MediaContainers.EpisodeDetails
+        _Fallback_TVEpisode = Nothing
         Dim nTVEpisode As New MediaContainers.EpisodeDetails With {.Scrapersource = "TMDB"}
 
         'IDs
@@ -901,8 +963,8 @@ Public Class Scraper
         End If
 
         If scrapeModifiers.withEpisodes AndAlso Result.Episodes IsNot Nothing Then
-            For Each aEpisode As TMDbLib.Objects.Search.TvSeasonEpisode In Result.Episodes
-                tvShow.KnownEpisodes.Add(GetInfo_TVEpisode(showId, aEpisode.SeasonNumber, aEpisode.EpisodeNumber, filteredOptions))
+            For Each aEpisode As TMDbLib.Objects.TvShows.TvEpisode In RequestTVEpisodes(showId, Result.Episodes, Not scrapeModifiers.DoSearch)
+                tvShow.KnownEpisodes.Add(ConvertTVEpisode(showId, aEpisode.SeasonNumber, aEpisode.EpisodeNumber, aEpisode, filteredOptions))
             Next
         End If
 

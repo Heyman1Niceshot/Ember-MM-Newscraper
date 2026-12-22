@@ -294,6 +294,19 @@ Namespace FileUtils
             End If
         End Sub
 
+        ''' <summary>
+        ''' Checks if a file already has exactly this content, so it doesn't have to be written again
+        ''' </summary>
+        Public Shared Function HasSameContent(ByVal sPath As String, ByVal bData As Byte()) As Boolean
+            Try
+                Dim fiFile As New FileInfo(sPath)
+                Return fiFile.Exists AndAlso fiFile.Length = bData.Length AndAlso File.ReadAllBytes(sPath).SequenceEqual(bData)
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                'can't be compared, so try to write it
+                Return False
+            End Try
+        End Function
+
         Public Shared Function GetAllItemsOfDBElement(ByVal tDBElement As Database.DBElement) As List(Of FileSystemInfo)
             Dim lstItems As New List(Of FileSystemInfo)
 

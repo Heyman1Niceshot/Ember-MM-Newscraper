@@ -1835,6 +1835,10 @@ Public Class Structures
         Dim AllSeasonsLandscape As Boolean
         Dim AllSeasonsPoster As Boolean
         Dim DoSearch As Boolean
+        ''' <summary>
+        ''' Scan the media information again, even if there is a saved result for the file
+        ''' </summary>
+        Dim ForceMediaInfo As Boolean
         Dim EpisodeActorThumbs As Boolean
         Dim EpisodeFanart As Boolean
         Dim EpisodePoster As Boolean
