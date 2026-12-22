@@ -396,6 +396,8 @@ Public Class Images
     ''' Writes the data to a temporary file first and then swaps it in, so a failed write can't destroy the existing image
     ''' </summary>
     Private Shared Sub WriteFileSafely(ByVal sPath As String, ByVal bData As Byte())
+        If FileUtils.Common.HasSameContent(sPath, bData) Then Return
+
         If Not File.Exists(sPath) Then
             Try
                 File.WriteAllBytes(sPath, bData)

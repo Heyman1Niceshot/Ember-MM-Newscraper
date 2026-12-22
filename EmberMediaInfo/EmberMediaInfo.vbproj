@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- .NET Framework 4.8 is part of Windows, so this small program runs from the Bin folder
+       with both the self-contained and the framework-dependent build of Ember -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <Platforms>AnyCPU;x86;x64</Platforms>
+    <PlatformTarget>$(Platform)</PlatformTarget>
+    <OutputType>Exe</OutputType>
+    <StartupObject>EmberMediaInfo.Program</StartupObject>
+    <RootNamespace>EmberMediaInfo</RootNamespace>
+    <AssemblyName>EmberMediaInfo</AssemblyName>
+    <MyType>Empty</MyType>
+    <OptionExplicit>On</OptionExplicit>
+    <OptionCompare>Binary</OptionCompare>
+    <OptionStrict>On</OptionStrict>
+    <OptionInfer>On</OptionInfer>
+    <OutputPath>..\EmberMM - $(Configuration) - $(Platform)\Bin\</OutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="App.config" />
+    <Compile Include="Program.vb" />
+    <Import Include="System" />
+  </ItemGroup>
+
+</Project>
