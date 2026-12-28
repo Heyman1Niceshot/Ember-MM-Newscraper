@@ -8159,8 +8159,7 @@ Public Class frmMain
                     DBMovieSet = dEditMovieSet.Result
                     ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.AfterEdit_MovieSet, Nothing, Nothing, False, DBMovieSet)
                     tslLoading.Text = String.Concat(Master.eLang.GetString(399, "Downloading and Saving Contents into Database"), ":")
-                    Master.DB.Save_MovieSet(DBMovieSet, False, True, True, True)
-                    RefreshRow_MovieSet(DBMovieSet.ID)
+                    If Save_MovieSet(DBMovieSet) Then RefreshRow_MovieSet(DBMovieSet.ID)
                 Case DialogResult.Retry
                     Dim ScrapeModifier As New Structures.ScrapeModifiers
                     Functions.SetScrapeModifiers(ScrapeModifier, Enums.ModifierType.All, True)
@@ -8254,6 +8253,22 @@ Public Class frmMain
     ''' </summary>
     ''' <returns><c>True</c> if the TV show was saved</returns>
     Private Function Save_TVShow(ByVal DBTVShow As Database.DBElement) As Boolean
+        Return Save_InBackground(DBTVShow.TVShow.Title, "TV show not saved", Sub(progress) Master.DB.Save_TVShow(DBTVShow, False, True, True, True, progress))
+    End Function
+
+    ''' <summary>
+    ''' Saves a movie set with all of its movies in the background
+    ''' </summary>
+    ''' <returns><c>True</c> if the movie set was saved</returns>
+    Private Function Save_MovieSet(ByVal DBMovieSet As Database.DBElement) As Boolean
+        Return Save_InBackground(DBMovieSet.MovieSet.Title, "Movie set not saved",
+                                 Sub(progress)
+                                     'the ID of a new movie set is set in this object
+                                     Master.DB.Save_MovieSet(DBMovieSet, False, True, True, True, progress)
+                                 End Sub)
+    End Function
+
+    Private Function Save_InBackground(ByVal strTitle As String, ByVal strFailed As String, ByVal save As Action(Of Action(Of Integer, Integer))) As Boolean
         Dim exError As Exception = Nothing
 
         IsSavingTVShow = True
@@ -8273,8 +8288,7 @@ Public Class frmMain
             Using bwSaveTVShow As New System.ComponentModel.BackgroundWorker With {.WorkerReportsProgress = True}
                 AddHandler bwSaveTVShow.DoWork,
                     Sub(sender, e)
-                        Master.DB.Save_TVShow(DBTVShow, False, True, True, True,
-                                              Sub(iDone, iSteps) bwSaveTVShow.ReportProgress(0, Tuple.Create(iDone, iSteps)))
+                        save(Sub(iDone, iSteps) bwSaveTVShow.ReportProgress(0, Tuple.Create(iDone, iSteps)))
                     End Sub
                 AddHandler bwSaveTVShow.ProgressChanged,
                     Sub(sender, e)
@@ -8300,9 +8314,9 @@ Public Class frmMain
         End Try
 
         If exError IsNot Nothing Then
-            logger.Error(exError, String.Format("[Save_TVShow] ""{0}"" could not be saved", DBTVShow.TVShow.Title))
-            Notifications.NewNotification(Notifications.Type.Error, "TV show not saved",
-                                          String.Format("{0}{1}The library was not changed, but some NFO or image files may be. See the log for details.", DBTVShow.TVShow.Title, Environment.NewLine))
+            logger.Error(exError, String.Format("[Save] ""{0}"" could not be saved", strTitle))
+            Notifications.NewNotification(Notifications.Type.Error, strFailed,
+                                          String.Format("{0}{1}The library was not changed, but some NFO or image files may be. See the log for details.", strTitle, Environment.NewLine))
         End If
 
         If CloseAfterSavingTVShow Then
@@ -10391,10 +10405,10 @@ Public Class frmMain
     Private Sub frmMain_FormClosing(ByVal sender As Object, ByVal e As FormClosingEventArgs) Handles MyBase.FormClosing
 
         If IsSavingTVShow Then
-            'the window is closed as soon as the TV show is saved, see Save_TVShow
+            'the window is closed as soon as everything is saved, see Save_InBackground
             e.Cancel = True
             CloseAfterSavingTVShow = True
-            SetStatus("Ember will close when the TV show is saved.")
+            SetStatus("Ember will close when saving is finished.")
             Return
         End If
         If _changeEpisodeIsRunning Then
@@ -10933,7 +10947,13 @@ Public Class frmMain
                 End Select
 
             Case Enums.ModuleEventType.AfterEdit_Movie
-                RefreshRow_Movie(Convert.ToInt64(_params(0)))
+                Dim lngMovieID = Convert.ToInt64(_params(0))
+                If IsSavingTVShow AndAlso InvokeRequired Then
+                    'the movies of a movie set are saved in the background
+                    Invoke(New MethodInvoker(Sub() RefreshRow_Movie(lngMovieID)))
+                Else
+                    RefreshRow_Movie(lngMovieID)
+                End If
 
             Case Enums.ModuleEventType.AfterEdit_TVEpisode
                 RefreshRow_TVEpisode(Convert.ToInt64(_params(0)))
