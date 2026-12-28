@@ -10978,7 +10978,8 @@ Public Class frmMain
                 Dim lngMovieID = Convert.ToInt64(_params(0))
                 If IsSavingTVShow AndAlso InvokeRequired Then
                     'the movies of a movie set are saved in the background
-                    Invoke(New MethodInvoker(Sub() RefreshRow_Movie(lngMovieID)))
+                    Dim aRefresh As Action = Sub() RefreshRow_Movie(lngMovieID)
+                    Invoke(aRefresh)
                 Else
                     RefreshRow_Movie(lngMovieID)
                 End If
