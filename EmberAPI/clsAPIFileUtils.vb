@@ -2537,7 +2537,7 @@ Namespace FileUtils
             For Each someChar In invalidPathChars
                 directoryName = directoryName.Replace(someChar, "_")
             Next
-            Return directoryName
+            Return directoryName.TrimEnd("."c, " "c)
         End Function
 
 #End Region 'Nested Types
