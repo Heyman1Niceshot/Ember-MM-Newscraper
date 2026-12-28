@@ -154,7 +154,7 @@ Public Class Database
     Private Function Add_Country(ByVal strCountry As String) As Long
         If String.IsNullOrEmpty(strCountry) Then Return -1
         Dim ID As Long = Add_ToTable("country", "idCountry", "strCountry", strCountry)
-        LoadAll_Countries()
+        If Not APIXML.CountryMapping.Mappings.Any(Function(f) f.Input = strCountry) Then LoadAll_Countries()
         Return ID
     End Function
 
@@ -185,7 +185,7 @@ Public Class Database
     Private Function Add_Genre(ByVal strGenre As String) As Long
         If String.IsNullOrEmpty(strGenre) Then Return -1
         Dim ID As Long = Add_ToTable("genre", "idGenre", "strGenre", strGenre)
-        LoadAll_Genres()
+        If Not APIXML.GenreMapping.Mappings.Any(Function(f) f.SearchString = strGenre) Then LoadAll_Genres()
         Return ID
     End Function
 
@@ -319,7 +319,7 @@ Public Class Database
     Private Function Add_Studio(ByVal strStudio As String) As Long
         If String.IsNullOrEmpty(strStudio) Then Return -1
         Dim ID As Long = Add_ToTable("studio", "idStudio", "strStudio", strStudio)
-        LoadAll_Studios()
+        If Not APIXML.StudioMapping.Mappings.Any(Function(f) f.Input = strStudio) Then LoadAll_Studios()
         Return ID
     End Function
 
