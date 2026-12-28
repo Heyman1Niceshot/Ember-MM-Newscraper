@@ -383,7 +383,11 @@ Public Class Images
 
                 'make sure directory exists
                 Directory.CreateDirectory(Directory.GetParent(sPath).FullName)
-                If sPath.Length <= 260 Then WriteFileSafely(sPath, retSave)
+                If sPath.Length <= 260 Then
+                    WriteFileSafely(sPath, retSave)
+                Else
+                    logger.Error(String.Format("[Images] Not saved, the path is too long: {0}", sPath))
+                End If
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
             End Try
