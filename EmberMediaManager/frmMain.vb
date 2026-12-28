@@ -60,6 +60,8 @@ Public Class frmMain
     Private fTaskManager As New TaskManager
 
     Private IsSavingTVShow As Boolean = False
+    Private _reloadMissing As Integer
+    Private _reloadWithSync As Boolean
     Private CloseAfterSavingTVShow As Boolean = False
 
     Private TaskList As New List(Of Task)
@@ -2288,19 +2290,24 @@ Public Class frmMain
             MovieIDs.Add(Convert.ToInt64(sRow.Item("idMovie")), sRow.Item("ListTitle").ToString)
         Next
 
-        Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
-            For Each KVP As KeyValuePair(Of Long, String) In MovieIDs
-                If bwReload_Movies.CancellationPending Then Return
-                bwReload_Movies.ReportProgress(iCount, KVP.Value)
-                If Reload_Movie(KVP.Key, True, False) Then
-                    doFill = True
-                Else
-                    bwReload_Movies.ReportProgress(-1, KVP.Key)
-                End If
-                iCount += 1
-            Next
-            SQLtransaction.Commit()
-        End Using
+        ModulesManager.Instance.SkipSync = Not _reloadWithSync
+        Try
+            Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
+                For Each KVP As KeyValuePair(Of Long, String) In MovieIDs
+                    If bwReload_Movies.CancellationPending Then Return
+                    bwReload_Movies.ReportProgress(iCount, KVP.Value)
+                    If Reload_Movie(KVP.Key, True, False) Then
+                        doFill = True
+                    Else
+                        bwReload_Movies.ReportProgress(-1, KVP.Key)
+                    End If
+                    iCount += 1
+                Next
+                SQLtransaction.Commit()
+            End Using
+        Finally
+            ModulesManager.Instance.SkipSync = False
+        End Try
         e.Result = New Results With {.doFill = doFill}
     End Sub
 
@@ -2326,6 +2333,7 @@ Public Class frmMain
             SetControlsEnabled(True)
         End If
         Cursor = Cursors.Default
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub bwReload_MovieSets_DoWork(ByVal sender As Object, ByVal e As System.ComponentModel.DoWorkEventArgs) Handles bwReload_MovieSets.DoWork
@@ -2337,19 +2345,24 @@ Public Class frmMain
             MovieSetIDs.Add(Convert.ToInt64(sRow.Item("idSet")), sRow.Item("ListTitle").ToString)
         Next
 
-        Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
-            For Each KVP As KeyValuePair(Of Long, String) In MovieSetIDs
-                If bwReload_MovieSets.CancellationPending Then Return
-                bwReload_MovieSets.ReportProgress(iCount, KVP.Value)
-                If Reload_MovieSet(KVP.Key, True) Then
-                    doFill = True
-                Else
-                    bwReload_MovieSets.ReportProgress(-1, KVP.Key)
-                End If
-                iCount += 1
-            Next
-            SQLtransaction.Commit()
-        End Using
+        ModulesManager.Instance.SkipSync = Not _reloadWithSync
+        Try
+            Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
+                For Each KVP As KeyValuePair(Of Long, String) In MovieSetIDs
+                    If bwReload_MovieSets.CancellationPending Then Return
+                    bwReload_MovieSets.ReportProgress(iCount, KVP.Value)
+                    If Reload_MovieSet(KVP.Key, True) Then
+                        doFill = True
+                    Else
+                        bwReload_MovieSets.ReportProgress(-1, KVP.Key)
+                    End If
+                    iCount += 1
+                Next
+                SQLtransaction.Commit()
+            End Using
+        Finally
+            ModulesManager.Instance.SkipSync = False
+        End Try
         e.Result = New Results With {.doFill = doFill}
     End Sub
 
@@ -2375,6 +2388,7 @@ Public Class frmMain
             SetControlsEnabled(True)
         End If
         Cursor = Cursors.Default
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub bwReload_TVShows_DoWork(ByVal sender As Object, ByVal e As System.ComponentModel.DoWorkEventArgs) Handles bwReload_TVShows.DoWork
@@ -2387,19 +2401,24 @@ Public Class frmMain
             ShowIDs.Add(Convert.ToInt64(sRow.Item("idShow")), sRow.Item("ListTitle").ToString)
         Next
 
-        Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
-            For Each KVP As KeyValuePair(Of Long, String) In ShowIDs
-                If bwReload_TVShows.CancellationPending Then Return
-                bwReload_TVShows.ReportProgress(iCount, KVP.Value)
-                If Reload_TVShow(KVP.Key, True, False, reloadFull) Then
-                    doFill = True
-                Else
-                    bwReload_TVShows.ReportProgress(-1, KVP.Key)
-                End If
-                iCount += 1
-            Next
-            SQLtransaction.Commit()
-        End Using
+        ModulesManager.Instance.SkipSync = Not _reloadWithSync
+        Try
+            Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
+                For Each KVP As KeyValuePair(Of Long, String) In ShowIDs
+                    If bwReload_TVShows.CancellationPending Then Return
+                    bwReload_TVShows.ReportProgress(iCount, KVP.Value)
+                    If Reload_TVShow(KVP.Key, True, False, reloadFull) Then
+                        doFill = True
+                    Else
+                        bwReload_TVShows.ReportProgress(-1, KVP.Key)
+                    End If
+                    iCount += 1
+                Next
+                SQLtransaction.Commit()
+            End Using
+        Finally
+            ModulesManager.Instance.SkipSync = False
+        End Try
         e.Result = New Results With {.doFill = doFill}
     End Sub
 
@@ -2424,6 +2443,7 @@ Public Class frmMain
             SetControlsEnabled(True)
         End If
         Cursor = Cursors.Default
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub bwRewriteContent_DoWork(ByVal sender As Object, ByVal e As System.ComponentModel.DoWorkEventArgs) Handles bwRewriteContent.DoWork
@@ -4648,6 +4668,7 @@ Public Class frmMain
         Else
             DoTitleCheck()
         End If
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub cmnuMovieSetEdit_Click(ByVal sender As Object, ByVal e As EventArgs) Handles cmnuMovieSetEdit.Click
@@ -4881,6 +4902,7 @@ Public Class frmMain
         SetControlsEnabled(True)
 
         If doFill Then FillList_Main(False, False, True)
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub cmnuShowReloadFull_Click(ByVal sender As Object, ByVal e As EventArgs) Handles cmnuShowReloadFull.Click
@@ -4929,6 +4951,7 @@ Public Class frmMain
         SetControlsEnabled(True)
 
         If doFill Then FillList_Main(False, False, True)
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub cmnuSeasonRemoveFromDB_Click(ByVal sender As Object, ByVal e As EventArgs) Handles cmnuSeasonRemoveFromDB.Click
@@ -11485,15 +11508,15 @@ Public Class frmMain
     End Sub
 
     Private Sub mnuMainToolsReloadMovies_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainToolsReloadMovies.Click, cmnuTrayToolsReloadMovies.Click
-        ReloadAll_Movie()
+        If ReloadAll_Ask(True, False, False, False) Then ReloadAll_Movie()
     End Sub
 
     Private Sub mnuMainToolsReloadMovieSets_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainToolsReloadMovieSets.Click
-        ReloadAll_MovieSet()
+        If ReloadAll_Ask(False, True, False, False) Then ReloadAll_MovieSet()
     End Sub
 
     Private Sub mnuMainToolsReloadTVShows_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainToolsReloadTVShows.Click
-        ReloadAll_TVShow(True)
+        If ReloadAll_Ask(False, False, True, False) Then ReloadAll_TVShow(True)
     End Sub
 
     Private Sub mnuMainToolsRewriteContentMovieAll_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainToolsRewriteContentMovieAll.Click
@@ -15669,6 +15692,32 @@ Public Class frmMain
             chkFilterMissing_Shows.Checked Then RunFilter_Shows()
     End Sub
 
+    ''' <summary>
+    ''' Asks before everything is loaded again from the NFO files. The question also decides whether Kodi gets everything again.
+    ''' </summary>
+    Private Function ReloadAll_Ask(ByVal movies As Boolean, ByVal movieSets As Boolean, ByVal tvShows As Boolean, ByVal afterSettings As Boolean) As Boolean
+        Dim content As New List(Of String)
+        If movies AndAlso dtMovies.Rows.Count > 0 Then content.Add(String.Format("{0} {1}", dtMovies.Rows.Count.ToString("N0"), Master.eLang.GetString(36, "Movies")))
+        If movieSets AndAlso dtMovieSets.Rows.Count > 0 Then content.Add(String.Format("{0} {1}", dtMovieSets.Rows.Count.ToString("N0"), Master.eLang.GetString(1203, "MovieSets")))
+        If tvShows AndAlso dtTVShows.Rows.Count > 0 Then content.Add(String.Format("{0} {1}", dtTVShows.Rows.Count.ToString("N0"), Master.eLang.GetString(653, "TV Shows")))
+        If content.Count = 0 Then Return False
+        Using dlg As New dlgReloadAll(String.Join(", ", content), afterSettings, ModulesManager.Instance.AnySyncEnabled)
+            If dlg.ShowDialog(Me) <> DialogResult.OK Then Return False
+            _reloadWithSync = dlg.WithSync
+            _reloadMissing = 0
+        End Using
+        Return True
+    End Function
+
+    ''' <summary>
+    ''' Tells once how many files or folders could not be found during a reload
+    ''' </summary>
+    Private Sub ReloadAll_ShowMissing()
+        Dim missing = _reloadMissing
+        _reloadMissing = 0
+        If missing > 0 Then MessageBox.Show(Me, String.Format(Master.eLang.GetString(99999, "{0} entries were not reloaded, because their files could not be found. They are still in your library and were not changed. If a drive was not connected, connect it and reload again."), missing.ToString("N0")), Master.eLang.GetString(99999, "Reload Everything"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
+    End Sub
+
     Private Sub ReloadAll_Movie()
         If dtMovies.Rows.Count > 0 Then
             Cursor = Cursors.WaitCursor
@@ -16108,10 +16157,11 @@ Public Class frmMain
     Private Function Reload_Movie(ByVal ID As Long, ByVal BatchMode As Boolean, ByVal showMessage As Boolean) As Boolean
         Dim DBMovie As Database.DBElement = Master.DB.Load_Movie(ID)
 
-        If DBMovie.IsOnline OrElse FileUtils.Common.CheckOnlineStatus_Movie(DBMovie, Not showMessage) Then
+        If DBMovie.IsOnline OrElse FileUtils.Common.CheckOnlineStatus_Movie(DBMovie, False) Then
             fScanner.Load_Movie(DBMovie, BatchMode)
             If Not BatchMode Then RefreshRow_Movie(DBMovie.ID)
         Else
+            If BatchMode AndAlso Not showMessage Then _reloadMissing += 1
             If showMessage AndAlso MessageBox.Show(String.Concat(Master.eLang.GetString(587, "This file is no longer available"), ".", Environment.NewLine,
                                                          Master.eLang.GetString(703, "Whould you like to remove it from the library?")),
                                                      Master.eLang.GetString(654, "Remove movie from library"),
@@ -16208,6 +16258,7 @@ Public Class frmMain
             fScanner.Load_TVShow(DBTVShow, False, BatchMode, False)
             If Not BatchMode Then RefreshRow_TVShow(DBTVShow.ID)
         Else
+            If BatchMode AndAlso Not showMessage Then _reloadMissing += 1
             If showMessage AndAlso MessageBox.Show(String.Concat(Master.eLang.GetString(719, "This path is no longer available"), ".", Environment.NewLine,
                                                          Master.eLang.GetString(703, "Whould you like to remove it from the library?")),
                                                      Master.eLang.GetString(776, "Remove tv show from library"),
@@ -17445,6 +17496,13 @@ Public Class frmMain
                     End If
                 End If
 
+                If (dresult.NeedsReload_Movie OrElse dresult.NeedsReload_MovieSet OrElse dresult.NeedsReload_TVEpisode OrElse dresult.NeedsReload_TVShow) AndAlso
+                    Not ReloadAll_Ask(dresult.NeedsReload_Movie, dresult.NeedsReload_MovieSet, dresult.NeedsReload_TVEpisode OrElse dresult.NeedsReload_TVShow, True) Then
+                    dresult.NeedsReload_Movie = False
+                    dresult.NeedsReload_MovieSet = False
+                    dresult.NeedsReload_TVEpisode = False
+                    dresult.NeedsReload_TVShow = False
+                End If
                 If dresult.NeedsReload_Movie Then
                     If Not fScanner.IsBusy Then
                         While bwLoadImages_Movie.IsBusy OrElse bwMovieScraper.IsBusy OrElse bwReload_Movies.IsBusy OrElse

@@ -112,7 +112,7 @@ Public Class Database
             End Using
         ElseIf isActor Then
             Using SQLcommand_update_actors As SQLiteCommand = _myvideosDBConn.CreateCommand()
-                SQLcommand_update_actors.CommandText = String.Format("UPDATE actors SET strThumb=?, strIMDB=?, strTMDB=? WHERE idActor={0}", ID)
+                SQLcommand_update_actors.CommandText = String.Format("UPDATE actors SET strThumb=?, strIMDB=COALESCE(NULLIF(?,''),strIMDB), strTMDB=COALESCE(NULLIF(?,''),strTMDB) WHERE idActor={0}", ID)
                 Dim par_update_actors_strThumb As SQLiteParameter = SQLcommand_update_actors.Parameters.Add("par_actors_strThumb", DbType.String, 0, "strThumb")
                 Dim par_update_actors_strIMDB As SQLiteParameter = SQLcommand_update_actors.Parameters.Add("par_actors_strIMDB", DbType.String, 0, "strIMDB")
                 Dim par_update_actors_strTMDB As SQLiteParameter = SQLcommand_update_actors.Parameters.Add("par_actors_strTMDB", DbType.String, 0, "strTMDB")
@@ -3978,7 +3978,7 @@ Public Class Database
             If sqlTransaction IsNot Nothing Then sqlTransaction.Commit()
         End Using
 
-        ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.Sync_MovieSet, Nothing, Nothing, False, dbElement)
+        If doSync Then ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.Sync_MovieSet, Nothing, Nothing, False, dbElement)
 
         Return dbElement
     End Function
@@ -5058,9 +5058,11 @@ Public Class Database
         progress?.Invoke(iStepsDone, iSteps)
 
         'save season informations
+        'the sync of the show at the end contains its seasons and episodes
+        Dim syncParts = Not dbElement.NfoPathSpecified
         If dbElement.SeasonsSpecified Then
             For Each nSeason As DBElement In dbElement.Seasons
-                Save_TVSeason(nSeason, True, True, True)
+                Save_TVSeason(nSeason, True, True, syncParts)
                 iStepsDone += 1
                 progress?.Invoke(iStepsDone, iSteps)
             Next
@@ -5070,7 +5072,7 @@ Public Class Database
         'save episode informations
         If withEpisodes AndAlso dbElement.EpisodesSpecified Then
             For Each nEpisode As DBElement In dbElement.Episodes
-                If Not IsUnchangedMissingEpisode(nEpisode) Then Save_TVEpisode(nEpisode, True, True, True, False, True)
+                If Not IsUnchangedMissingEpisode(nEpisode) Then Save_TVEpisode(nEpisode, True, True, True, False, syncParts)
                 iStepsDone += 1
                 progress?.Invoke(iStepsDone, iSteps)
             Next
