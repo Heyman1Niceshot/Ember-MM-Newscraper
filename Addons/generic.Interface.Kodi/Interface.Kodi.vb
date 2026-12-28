@@ -85,6 +85,21 @@ Public Class KodiInterface
     ''' </summary>
     ''' <remarks></remarks>
     Private TasksDone As Boolean = True
+    ''' <summary>
+    ''' Results of the tasks since the last message
+    ''' </summary>
+    Private ReadOnly _results As New List(Of TaskResult)
+    Private _failureWindow As dlgFailures
+    ''' <summary>
+    ''' Changes for Kodis that were switched off, and those that are being sent now because their Kodi is running again
+    ''' </summary>
+    Private ReadOnly _missed As New MissedChanges(Path.Combine(Master.SettingsPath, "Interface.Kodi.Missed.xml"))
+    Private ReadOnly _catchUpList As New Queue(Of MissedChange)
+    Private _catchingUp As Boolean
+    Private _catchUpTimer As Threading.Timer
+    Private _lookingForKodi As Integer
+    Private Const CatchUpFirstSeconds As Integer = 20
+    Private Const CatchUpSeconds As Integer = 60
 
 #End Region 'Fields
 
@@ -142,7 +157,10 @@ Public Class KodiInterface
 
     ReadOnly Property IsBusy() As Boolean Implements Interfaces.GenericModule.IsBusy
         Get
-            Return Not TasksDone
+            'sending missed changes can take long. Nobody has to wait for it, the rest is sent after the next start.
+            SyncLock TaskList
+                Return Not TasksDone AndAlso (Not _catchingUp OrElse TaskList.Count > 0)
+            End SyncLock
         End Get
     End Property
 
@@ -227,48 +245,358 @@ Public Class KodiInterface
     Private Async Function DoCommandLine(ByVal mType As Enums.ModuleEventType, ByVal mDBElement As Database.DBElement) As Task(Of Boolean)
         Dim GenericEventActionAsync As New Action(Of GenericEventCallBackAsync)(AddressOf Handle_GenericEventAsync)
         Dim GenericEventProgressAsync = New Progress(Of GenericEventCallBackAsync)(GenericEventActionAsync)
-        Return Await Task.Run(Function() GenericRunCallBack(mType, mDBElement, GenericEventProgressAsync))
+        Dim success = Await Task.Run(Function() GenericRunCallBack(mType, mDBElement, GenericEventProgressAsync))
+        If Master.isCL Then
+            _missed.Save(True)
+            ShowResults(Not success)
+        End If
+        Return success
+    End Function
+    Private Shared ReadOnly Property ReasonNotScraped As String
+        Get
+            Return Master.eLang.GetString(99999, "It has no NFO file yet. Scrape it in Ember first.")
+        End Get
+    End Property
+
+    Private Shared ReadOnly Property ReasonNotReachable As String
+        Get
+            Return Master.eLang.GetString(99999, "Its file or folder could not be reached. Check that the drive is connected.")
+        End Get
+    End Property
+    ''' <summary>
+    ''' Collects the result of a task. The user gets one message after all tasks, not one for each season and episode.
+    ''' </summary>
+    ''' <param name="problems">Parts that could not be updated and why, although the rest of the task was successful</param>
+    ''' <param name="reason">Why the task failed, in words for the user</param>
+    ''' <param name="isAutomatic">The user has saved something in Ember, but has not asked to send it to Kodi</param>
+    Private Sub Report(ByVal task As KodiTask, ByVal success As Boolean, Optional ByVal problems As IEnumerable(Of KeyValuePair(Of String, String)) = Nothing, Optional ByVal reason As String = Nothing,
+                       Optional ByVal isAutomatic As Boolean = False)
+        SyncLock _results
+            If success Then
+                _results.Add(New TaskResult With {.Name = Kodi.APIKodi.Describe(task.mDBElement), .Success = True, .Missed = _catchingUp, .Task = task})
+                If problems IsNot Nothing Then _results.AddRange(problems.Select(Function(f) New TaskResult With {.Name = f.Key, .Reason = f.Value, .Task = task, .Absent = isAutomatic AndAlso f.Value = Kodi.APIKodi.ReasonNotFound}))
+            Else
+                _results.Add(New TaskResult With {.Name = Kodi.APIKodi.Describe(task.mDBElement), .Reason = reason, .Task = task, .Absent = isAutomatic AndAlso reason = Kodi.APIKodi.ReasonNotFound})
+            End If
+        End SyncLock
+    End Sub
+    ''' <returns>False if nothing is wrong: Kodi has not added the item to its library yet, and the user did not ask to send it</returns>
+    Private Function ReportFailure(ByVal task As KodiTask, ByVal reason As String, ByVal isAutomatic As Boolean) As Boolean
+        Report(task, False, reason:=reason, isAutomatic:=isAutomatic)
+        Return Not (isAutomatic AndAlso reason = Kodi.APIKodi.ReasonNotFound)
+    End Function
+    ''' <summary>
+    ''' An item that a library update has just added has nothing to send yet. That is only a problem if the user asked for it.
+    ''' </summary>
+    ''' <returns>False if nothing is wrong</returns>
+    Private Function ReportNotScraped(ByVal task As KodiTask) As Boolean
+        If task.mHost Is Nothing OrElse _catchingUp Then
+            logger.Trace(String.Format("[KodiInterface] Not sent, there is no NFO file yet: {0}", Kodi.APIKodi.Describe(task.mDBElement)))
+            Return False
+        End If
+        logger.Warn("[KodiInterface] [GenericRunCallBack]: Please Scrape In Ember First!")
+        Report(task, False, reason:=ReasonNotScraped)
+        Return True
+    End Function
+    ''' <summary>
+    ''' One message for everything that was done, and a window that stays open for everything that failed
+    ''' </summary>
+    Private Sub ShowResults(ByVal hasError As Boolean)
+        Dim results As List(Of TaskResult)
+        SyncLock _results
+            results = _results.ToList
+            _results.Clear()
+        End SyncLock
+        Dim failures = results.Where(Function(f) Not f.Success AndAlso Not f.Absent).ToList
+        Dim successes = results.Where(Function(f) f.Success AndAlso Not f.Missed).ToList
+        For Each nHost In results.Where(Function(f) f.Success AndAlso f.Missed).GroupBy(Function(f) f.Task.mHost.Label)
+            Notifications.NewNotification(
+                Notifications.Type.Information,
+                Master.eLang.GetString(1422, "Kodi Interface"),
+                If(nHost.Count = 1,
+                   String.Format(Master.eLang.GetString(99999, "The change that had to wait for the Kodi ""{0}"" was sent: {1}"), nHost.Key, nHost.First.Name),
+                   String.Format(Master.eLang.GetString(99999, "The {1} changes that had to wait for the Kodi ""{0}"" were sent."), nHost.Key, nHost.Count)))
+        Next
+        If successes.Count > 0 Then
+            Dim names = successes.Select(Function(f) f.Name).Distinct.ToList
+            Dim hosts = successes.Where(Function(f) f.Task.mHost IsNot Nothing).Select(Function(f) f.Task.mHost.Label).Distinct
+            Dim removed = successes.All(Function(f) f.Task.mType = Enums.ModuleEventType.Remove_Movie OrElse
+                                                    f.Task.mType = Enums.ModuleEventType.Remove_TVEpisode OrElse f.Task.mType = Enums.ModuleEventType.Remove_TVShow)
+            Notifications.NewGroupedNotification(
+                Notifications.Type.Information,
+                Master.eLang.GetString(1422, "Kodi Interface"),
+                String.Format("{0} | {1}: {2}",
+                              String.Join(", ", hosts),
+                              If(names.Count = 1, names(0), String.Format(Master.eLang.GetString(99999, "{0} items"), names.Count)),
+                              If(removed, Master.eLang.GetString(1031, "Removal OK"), Master.eLang.GetString(1444, "Sync OK"))
+                              ),
+                If(removed, "Kodi.Removed", "Kodi.Sent"), names.Count,
+                If(removed,
+                   Function(count As Integer) String.Format(Master.eLang.GetString(99999, "{0} more items were removed from Kodi"), count),
+                   Function(count As Integer) String.Format(Master.eLang.GetString(99999, "{0} more items were sent to Kodi"), count)))
+        End If
+        For Each nHost In results.Where(Function(f) f.Absent).GroupBy(Function(f) f.Task.mHost.Label)
+            Dim host = nHost.Key
+            Notifications.NewGroupedNotification(
+                Notifications.Type.Information,
+                Master.eLang.GetString(1422, "Kodi Interface"),
+                If(nHost.Count = 1,
+                   String.Format(Master.eLang.GetString(99999, "{0} is saved in Ember. It is not in the library of the Kodi ""{1}"" yet. Scan its folder in Kodi if it stays missing."), nHost.First.Name, host),
+                   String.Format(Master.eLang.GetString(99999, "{0} items are saved in Ember. They are not in the library of the Kodi ""{1}"" yet. Scan their folder in Kodi if they stay missing."), nHost.Count, host)),
+                String.Concat("Kodi.Absent.", host), nHost.Count,
+                Function(count As Integer) String.Format(Master.eLang.GetString(99999, "{0} more items are not in the library of the Kodi ""{1}"" yet"), count, host))
+        Next
+        If failures.Count > 0 Then
+            If Not ShowFailures(failures) Then
+                Notifications.NewNotification(
+                    Notifications.Type.Error,
+                    Master.eLang.GetString(1422, "Kodi Interface"),
+                    String.Format("{0}: {1}", failures(0).Name, Master.eLang.GetString(1445, "Sync Failed")))
+            End If
+        ElseIf hasError AndAlso Not Kodi.APIKodi.HasUnreachableHosts Then
+            'a Kodi that does not answer has its own message
+            Notifications.NewNotification(
+                Notifications.Type.Error,
+                Master.eLang.GetString(1422, "Kodi Interface"),
+                String.Format(Master.eLang.GetString(969, "One or more Task(s) failed.{0}Please check log for more informations"), Environment.NewLine))
+        End If
+    End Sub
+    ''' <returns>False if there is no main window that could show it</returns>
+    Private Function ShowFailures(ByVal failures As List(Of TaskResult)) As Boolean
+        If Master.isCL Then Return False
+        Dim main = lblTaskManagerStatus.Owner?.FindForm
+        If main Is Nothing OrElse Not main.IsHandleCreated Then Return False
+        Try
+            main.BeginInvoke(New Action(
+                Sub()
+                    If _failureWindow Is Nothing OrElse _failureWindow.IsDisposed Then
+                        _failureWindow = New dlgFailures
+                        AddHandler _failureWindow.TryAgain,
+                            Sub(tags)
+                                'several failed episodes of a show are one task
+                                Dim done As New List(Of KodiTask)
+                                For Each nTask In tags.Cast(Of KodiTask)
+                                    Dim current = nTask
+                                    If done.Any(Function(f) f.mDBElement Is current.mDBElement AndAlso f.mHost Is current.mHost AndAlso f.mType = current.mType) Then Continue For
+                                    done.Add(nTask)
+                                    AddTask(nTask)
+                                Next
+                            End Sub
+                    End If
+                    For Each nFailure In failures
+                        _failureWindow.AddFailure(If(nFailure.Task.mHost Is Nothing, String.Empty, nFailure.Task.mHost.Label), nFailure.Name, nFailure.Reason, nFailure.Task)
+                    Next
+                    If Not _failureWindow.Visible Then _failureWindow.Show(If(main.Visible, main, Nothing))
+                End Sub))
+            Return True
+        Catch ex As InvalidOperationException
+            'the main window is closing
+            logger.Trace(ex.Message)
+            Return False
+        End Try
     End Function
 
     Private Sub AddTask(ByRef nTask As KodiTask)
-        TaskList.Enqueue(nTask)
-        If TasksDone Then
-            RunTasks()
+        Dim bStart As Boolean
+        'saves can come from several threads
+        SyncLock TaskList
+            TaskList.Enqueue(nTask)
+            bStart = TasksDone
+            TasksDone = False
+        End SyncLock
+        If bStart Then
+            StartTasks()
         Else
             ChangeTaskManagerStatus(lblTaskManagerStatus, String.Concat("Pending Tasks: ", (TaskList.Count + 1).ToString))
         End If
     End Sub
+
+    Private Sub StartTasks()
+        'short tasks do not need the task manager
+        Dim ignored = Task.Delay(700).ContinueWith(Sub(f) RefreshTaskManager())
+        RunTasks()
+    End Sub
+    ''' <summary>
+    ''' Called once a minute: sends the missed changes to each Kodi that is running again
+    ''' </summary>
+    Private Async Function CatchUp() As Task
+        If Master.isCL OrElse Threading.Interlocked.CompareExchange(_lookingForKodi, 1, 0) = 1 Then Return
+        Try
+            If Not TasksDone Then Return
+            For Each nHost In _missed.ToList.Select(Function(f) FindHost(f)).Where(Function(f) f IsNot Nothing AndAlso f.RealTimeSync).Distinct.ToList
+                If Not Await Kodi.APIKodi.IsBack(nHost).ConfigureAwait(False) Then Continue For
+                Dim host = nHost
+                Dim items = _missed.ToList.Where(Function(f) FindHost(f) Is host).ToList
+                logger.Info(String.Format("[KodiInterface] [{0}] CatchUp | Running again, {1} missed changes", host.Label, items.Count))
+                Dim bStart As Boolean
+                SyncLock TaskList
+                    items.ForEach(Sub(f) _catchUpList.Enqueue(f))
+                    bStart = TasksDone
+                    TasksDone = False
+                    If bStart Then _catchingUp = True
+                End SyncLock
+                If bStart Then StartTasks()
+            Next
+        Catch ex As Exception
+            logger.Error(ex, New StackFrame().GetMethod().Name)
+        Finally
+            Threading.Interlocked.Exchange(_lookingForKodi, 0)
+        End Try
+    End Function
+    ''' <summary>
+    ''' The user may have renamed the Kodi or changed its address
+    ''' </summary>
+    Private Function FindHost(ByVal item As MissedChange) As Host
+        Dim hosts = _SpecialSettings.Hosts.ToList
+        Return If(hosts.FirstOrDefault(Function(f) f.Label = item.Host), hosts.FirstOrDefault(Function(f) MissedChange.AddressOfHost(f) = item.Address))
+    End Function
+
+    Private Async Function SendMissed(ByVal item As MissedChange, ByVal progress As IProgress(Of GenericEventCallBackAsync)) As Task(Of Boolean)
+        Dim host = FindHost(item)
+        If host Is Nothing OrElse Not host.RealTimeSync OrElse (item.IsRemoval AndAlso Not host.RemoveItems) Then
+            _missed.Remove(item)
+            Return True
+        End If
+        Dim element = Await Task.Run(Function() item.LoadElement)
+        If element Is Nothing Then
+            logger.Trace(String.Format("[KodiInterface] [{0}] SendMissed | Nothing left to send for {1} {2}", host.Label, item.Type, item.ID))
+            _missed.Remove(item)
+            Return True
+        End If
+        If Not item.IsRemoval AndAlso Not element.ContentType = Enums.ContentType.MovieSet AndAlso Not element.IsOnline Then
+            Dim folder = If(element.ContentType = Enums.ContentType.Movie, element.Filename, element.ShowPath)
+            If Not If(element.ContentType = Enums.ContentType.Movie OrElse element.ContentType = Enums.ContentType.TVEpisode, File.Exists(element.Filename), Directory.Exists(element.ShowPath)) Then
+                'the drive is not connected at the moment. Nobody asked for this now, so there is no question either.
+                logger.Trace(String.Format("[KodiInterface] [{0}] SendMissed | Not online, tried again later: {1}", host.Label, folder))
+                Return True
+            End If
+            element.IsOnline = True
+        End If
+        'Kodi may have removed the item itself, for example by cleaning its library
+        If item.IsRemoval AndAlso Await Task.Run(Function() Kodi.APIKodi.IsMissing(host, element)) Then
+            _missed.Remove(item)
+            Return True
+        End If
+        Dim success = Await GenericRunCallBack(item.Type, element, progress, host)
+        'if the Kodi was switched off again, the change has been noted anew in place of this one
+        _missed.Remove(item)
+        Return success
+    End Function
+    ''' <summary>
+    ''' Notes a change for a Kodi that does not answer or is scanning its library
+    ''' </summary>
+    Private Sub Remember(ByVal host As Host, ByVal type As Enums.ModuleEventType, ByVal element As Database.DBElement)
+        If Not host.RealTimeSync OrElse Not element.IDSpecified Then Return
+        Dim item As New MissedChange(host, type, element)
+        If item.IsRemoval AndAlso Not host.RemoveItems Then Return
+        _missed.Add(item)
+        _missed.Save(False)
+        SyncLock TaskList
+            'the others for this Kodi have to wait as well
+            Dim others = _catchUpList.Where(Function(f) FindHost(f) IsNot host).ToList
+            _catchUpList.Clear()
+            others.ForEach(Sub(f) _catchUpList.Enqueue(f))
+        End SyncLock
+    End Sub
+    ''' <summary>
+    ''' True if an update failed because the Kodi was closed in the meantime. The change is sent later, it is not an error.
+    ''' </summary>
+    Private Async Function WasClosed(ByVal host As Host, ByVal type As Enums.ModuleEventType, ByVal element As Database.DBElement) As Task(Of Boolean)
+        If Not host.RealTimeSync Then Return False
+        Dim api As New Kodi.APIKodi(host, True)
+        If Await Task.Run(Function() api.GetConnectionToHost) Then Return False
+        Remember(host, type, element)
+        Return True
+    End Function
+
+    ''' <summary>
+    ''' A scan or a cleaning that the user starts from Ember must not disturb one that is running
+    ''' </summary>
+    Private Shared Async Function IsScanning(ByVal api As Kodi.APIKodi, ByVal host As Host) As Task(Of Boolean)
+        If Not Await api.IsScanRunning.ConfigureAwait(False) Then Return False
+        Notifications.NewNotification(Notifications.Type.Information, Master.eLang.GetString(1422, "Kodi Interface"),
+                                      String.Format(Master.eLang.GetString(99999, "The Kodi ""{0}"" is already scanning or cleaning its library. Nothing was changed. Try again when it has finished."), host.Label))
+        Return True
+    End Function
+    ''' <summary>
+    ''' True if an update could not be done now and is sent later: the Kodi was closed, or it is scanning its library and does not have the item yet
+    ''' </summary>
+    Private Async Function WasPostponed(ByVal api As Kodi.APIKodi, ByVal host As Host, ByVal type As Enums.ModuleEventType, ByVal element As Database.DBElement) As Task(Of Boolean)
+        If Not api.IsBusy OrElse Not host.RealTimeSync OrElse Not element.IDSpecified Then Return Await WasClosed(host, type, element)
+        Remember(host, type, element)
+        Kodi.APIKodi.AnnounceScan(host)
+        Return True
+    End Function
 
     Private Async Sub RunTasks()
         Dim getError As Boolean = False
         Dim GenericEventActionAsync As New Action(Of GenericEventCallBackAsync)(AddressOf Handle_GenericEventAsync)
         Dim GenericEventProgressAsync = New Progress(Of GenericEventCallBackAsync)(GenericEventActionAsync)
 
-        TasksDone = False
-        While TaskList.Count > 0
-            ChangeTaskManagerStatus(lblTaskManagerStatus, String.Concat("Pending Tasks: ", TaskList.Count.ToString))
-            ChangeTaskManagerProgressBar(tspTaskManager, ProgressBarStyle.Marquee)
-            Dim kTask As KodiTask = TaskList.Dequeue()
-            If Not Await GenericRunCallBack(kTask.mType, kTask.mDBElement, GenericEventProgressAsync, kTask.mHost, kTask.mInternalType) Then
-                getError = True
+        While True
+            Dim kTask As KodiTask
+            Dim iPending As Integer
+            Dim nMissed As MissedChange = Nothing
+            Dim iMissed As Integer
+            SyncLock TaskList
+                iPending = TaskList.Count
+                If iPending > 0 Then
+                    kTask = TaskList.Dequeue()
+                    _catchingUp = False
+                ElseIf _catchUpList.Count > 0 Then
+                    'changes of the user go first
+                    iMissed = _catchUpList.Count
+                    nMissed = _catchUpList.Dequeue()
+                    _catchingUp = True
+                    kTask = Nothing
+                ElseIf Not Kodi.APIKodi.HasChangedHosts Then
+                    TasksDone = True
+                    _catchingUp = False
+                    Exit While
+                Else
+                    kTask = Nothing
+                End If
+            End SyncLock
+            _missed.Save(False)
+            If nMissed IsNot Nothing Then
+                Try
+                    ChangeTaskManagerStatus(lblTaskManagerStatus, String.Format("Missed changes for ""{0}"": {1}", nMissed.Host, iMissed))
+                    ChangeTaskManagerProgressBar(tspTaskManager, ProgressBarStyle.Marquee)
+                    Await SendMissed(nMissed, GenericEventProgressAsync)
+                Catch ex As Exception
+                    'it stays in the list and is tried again, but not forever
+                    nMissed.Failures += 1
+                    If nMissed.Failures < 3 Then
+                        logger.Warn(ex, "SendMissed")
+                    Else
+                        logger.Error(ex, New StackFrame().GetMethod().Name)
+                        _missed.Remove(nMissed)
+                    End If
+                End Try
+                Continue While
             End If
+            If iPending = 0 Then
+                'once after all saves, not after each one
+                Await Task.Run(Function() Kodi.APIKodi.ReloadHomeScreens)
+                Continue While
+            End If
+            Try
+                ChangeTaskManagerStatus(lblTaskManagerStatus, String.Concat("Pending Tasks: ", iPending.ToString))
+                ChangeTaskManagerProgressBar(tspTaskManager, ProgressBarStyle.Marquee)
+                If Not Await GenericRunCallBack(kTask.mType, kTask.mDBElement, GenericEventProgressAsync, kTask.mHost, kTask.mInternalType) Then
+                    getError = True
+                End If
+            Catch ex As Exception
+                'one failed task must not stop the others
+                logger.Error(ex, New StackFrame().GetMethod().Name)
+                getError = True
+            End Try
         End While
-        TasksDone = True
         ChangeTaskManagerProgressBar(tspTaskManager, ProgressBarStyle.Continuous)
         ChangeTaskManagerStatus(lblTaskManagerStatus, "No Pending Tasks")
-        If Not getError Then
-            Notifications.NewNotification(
-                Notifications.Type.Information,
-                Master.eLang.GetString(1422, "Kodi Interface"),
-                Master.eLang.GetString(251, "All Tasks Done")
-                )
-        Else
-            Notifications.NewNotification(
-                Notifications.Type.Error,
-                Master.eLang.GetString(1422, "Kodi Interface"),
-                String.Format(Master.eLang.GetString(969, "One or more Task(s) failed.{0}Please check log for more informations"), Environment.NewLine)
-                )
-        End If
+        RefreshTaskManager()
+        _missed.Save(True)
+        ShowResults(getError)
     End Sub
 
     Sub Handle_GenericEvent(ByVal mType As Enums.ModuleEventType, ByRef _params As List(Of Object))
@@ -436,64 +764,42 @@ Public Class KodiInterface
                 Case Enums.ModuleEventType.Remove_Movie
                     If mDBElement.FilenameSpecified Then
                         If mHost IsNot Nothing Then
-                            Dim _APIKodi As New Kodi.APIKodi(mHost)
+                            Dim _APIKodi As New Kodi.APIKodi(mHost, _catchingUp)
 
                             'connection test
                             If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                 'run task
                                 If Await Task.Run(Function() _APIKodi.Remove_Movie(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                    Notifications.NewNotification(
-                                        Notifications.Type.Information,
-                                        Master.eLang.GetString(1422, "Kodi Interface"),
-                                        String.Format("{0} | {1}: {2}",
-                                                      mHost.Label,
-                                                      mDBElement.Movie.Title,
-                                                      Master.eLang.GetString(1031, "Removal OK")
-                                                      ))
+                                    Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                ElseIf Await WasClosed(mHost, mType, mDBElement) Then
+                                    getError = True
                                 Else
                                     logger.Warn(String.Concat("[KodiInterface] [", mHost.Label, "] [GenericRunCallBack] | Removal failed:  ", mDBElement.Movie.Title))
-                                    Notifications.NewNotification(
-                                        Notifications.Type.Error,
-                                        Master.eLang.GetString(1422, "Kodi Interface"),
-                                        String.Format("{0} | {1}: {2}",
-                                                      mHost.Label,
-                                                      mDBElement.Movie.Title,
-                                                      Master.eLang.GetString(1032, "Removal failed")
-                                                      ))
+                                    Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, False, reason:=_APIKodi.FailureReason)
                                     getError = True
                                 End If
                             Else
+                                Remember(mHost, mType, mDBElement)
                                 getError = True
                             End If
                         Else
-                            For Each tHost As Host In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.Sources.Where(Function(c) c.ContentType = Enums.ContentType.Movie).Count > 0)
-                                Dim _APIKodi As New Kodi.APIKodi(tHost)
+                            For Each tHost As Host In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.RemoveItems AndAlso f.HasSourceFor(mDBElement))
+                                Dim _APIKodi As New Kodi.APIKodi(tHost, True)
 
                                 'connection test
                                 If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                     'run task
                                     If Await Task.Run(Function() _APIKodi.Remove_Movie(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                        Notifications.NewNotification(
-                                            Notifications.Type.Information,
-                                            Master.eLang.GetString(1422, "Kodi Interface"),
-                                            String.Format("{0} | {1}: {2}",
-                                                          tHost.Label,
-                                                          mDBElement.Movie.Title,
-                                                          Master.eLang.GetString(1031, "Removal OK")
-                                                          ))
+                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                    ElseIf Await WasClosed(tHost, mType, mDBElement) Then
+                                        getError = True
                                     Else
                                         logger.Warn(String.Concat("[KodiInterface] [", tHost.Label, "] [GenericRunCallBack] | Removal failed:  ", mDBElement.Movie.Title))
-                                        Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.Movie.Title,
-                                                              Master.eLang.GetString(1032, "Removal failed")
-                                                              ))
+                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, False, reason:=_APIKodi.FailureReason)
                                         getError = True
                                     End If
                                 Else
+                                    Remember(tHost, mType, mDBElement)
                                     getError = True
                                 End If
                             Next
@@ -507,64 +813,42 @@ Public Class KodiInterface
                     If mDBElement.FilenameSpecified Then
 
                         If mHost IsNot Nothing Then
-                            Dim _APIKodi As New Kodi.APIKodi(mHost)
+                            Dim _APIKodi As New Kodi.APIKodi(mHost, _catchingUp)
 
                             'connection test
                             If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                 'run task
                                 If Await Task.Run(Function() _APIKodi.Remove_TVEpisode(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                    Notifications.NewNotification(
-                                        Notifications.Type.Information,
-                                        Master.eLang.GetString(1422, "Kodi Interface"),
-                                        String.Format("{0} | {1}: {2}",
-                                                      mHost.Label,
-                                                      mDBElement.TVEpisode.Title,
-                                                      Master.eLang.GetString(1031, "Removal OK")
-                                                      ))
+                                    Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                ElseIf Await WasClosed(mHost, mType, mDBElement) Then
+                                    getError = True
                                 Else
                                     logger.Warn(String.Concat("[KodiInterface] [", mHost.Label, "] [GenericRunCallBack] | Removal failed:  ", mDBElement.TVEpisode.Title))
-                                    Notifications.NewNotification(
-                                        Notifications.Type.Error,
-                                        Master.eLang.GetString(1422, "Kodi Interface"),
-                                        String.Format("{0} | {1}: {2}",
-                                                      mHost.Label,
-                                                      mDBElement.TVEpisode.Title,
-                                                      Master.eLang.GetString(1032, "Removal failed")
-                                                      ))
+                                    Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, False, reason:=_APIKodi.FailureReason)
                                     getError = True
                                 End If
                             Else
+                                Remember(mHost, mType, mDBElement)
                                 getError = True
                             End If
                         Else
-                            For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.Sources.Where(Function(c) c.ContentType = Enums.ContentType.TV).Count > 0)
-                                Dim _APIKodi As New Kodi.APIKodi(tHost)
+                            For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.RemoveItems AndAlso f.HasSourceFor(mDBElement))
+                                Dim _APIKodi As New Kodi.APIKodi(tHost, True)
 
                                 'connection test
                                 If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                     'run task
                                     If Await Task.Run(Function() _APIKodi.Remove_TVEpisode(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                        Notifications.NewNotification(
-                                            Notifications.Type.Information,
-                                            Master.eLang.GetString(1422, "Kodi Interface"),
-                                            String.Format("{0} | {1}: {2}",
-                                                          tHost.Label,
-                                                          mDBElement.TVEpisode.Title,
-                                                          Master.eLang.GetString(1031, "Removal OK")
-                                                          ))
+                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                    ElseIf Await WasClosed(tHost, mType, mDBElement) Then
+                                        getError = True
                                     Else
                                         logger.Warn(String.Concat("[KodiInterface] [", tHost.Label, "] [GenericRunCallBack] | Removal failed:  ", mDBElement.TVEpisode.Title))
-                                        Notifications.NewNotification(
-                                        Notifications.Type.Error,
-                                        Master.eLang.GetString(1422, "Kodi Interface"),
-                                        String.Format("{0} | {1}: {2}",
-                                                      tHost.Label,
-                                                      mDBElement.TVEpisode.Title,
-                                                      Master.eLang.GetString(1032, "Removal failed")
-                                                      ))
+                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, False, reason:=_APIKodi.FailureReason)
                                         getError = True
                                     End If
                                 Else
+                                    Remember(tHost, mType, mDBElement)
                                     getError = True
                                 End If
                             Next
@@ -577,64 +861,42 @@ Public Class KodiInterface
                 Case Enums.ModuleEventType.Remove_TVShow
                     If mDBElement.ShowPathSpecified Then
                         If mHost IsNot Nothing Then
-                            Dim _APIKodi As New Kodi.APIKodi(mHost)
+                            Dim _APIKodi As New Kodi.APIKodi(mHost, _catchingUp)
 
                             'connection test
                             If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                 'run task
                                 If Await Task.Run(Function() _APIKodi.Remove_TVShow(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                    Notifications.NewNotification(
-                                        Notifications.Type.Information,
-                                        Master.eLang.GetString(1422, "Kodi Interface"),
-                                        String.Format("{0} | {1}: {2}",
-                                                      mHost.Label,
-                                                      mDBElement.TVShow.Title,
-                                                      Master.eLang.GetString(1031, "Removal OK")
-                                                      ))
+                                    Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                ElseIf Await WasClosed(mHost, mType, mDBElement) Then
+                                    getError = True
                                 Else
                                     logger.Warn(String.Concat("[KodiInterface] [", mHost.Label, "] [GenericRunCallBack] | Removal failed:  ", mDBElement.TVShow.Title))
-                                    Notifications.NewNotification(
-                                        Notifications.Type.Error,
-                                        Master.eLang.GetString(1422, "Kodi Interface"),
-                                        String.Format("{0} | {1}: {2}",
-                                                      mHost.Label,
-                                                      mDBElement.TVShow.Title,
-                                                      Master.eLang.GetString(1032, "Removal failed")
-                                                      ))
+                                    Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, False, reason:=_APIKodi.FailureReason)
                                     getError = True
                                 End If
                             Else
+                                Remember(mHost, mType, mDBElement)
                                 getError = True
                             End If
                         Else
-                            For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.Sources.Where(Function(c) c.ContentType = Enums.ContentType.TV).Count > 0)
-                                Dim _APIKodi As New Kodi.APIKodi(tHost)
+                            For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.RemoveItems AndAlso f.HasSourceFor(mDBElement))
+                                Dim _APIKodi As New Kodi.APIKodi(tHost, True)
 
                                 'connection test
                                 If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                     'run task
                                     If Await Task.Run(Function() _APIKodi.Remove_TVShow(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                        Notifications.NewNotification(
-                                            Notifications.Type.Information,
-                                            Master.eLang.GetString(1422, "Kodi Interface"),
-                                            String.Format("{0} | {1}: {2}",
-                                                          tHost.Label,
-                                                          mDBElement.TVShow.Title,
-                                                          Master.eLang.GetString(1031, "Removal OK")
-                                                          ))
+                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                    ElseIf Await WasClosed(tHost, mType, mDBElement) Then
+                                        getError = True
                                     Else
                                         logger.Warn(String.Concat("[KodiInterface] [", tHost.Label, "] [GenericRunCallBack] | Removal failed:  ", mDBElement.TVShow.Title))
-                                        Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.TVShow.Title,
-                                                              Master.eLang.GetString(1032, "Removal failed")
-                                                              ))
+                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, False, reason:=_APIKodi.FailureReason)
                                         getError = True
                                     End If
                                 Else
+                                    Remember(tHost, mType, mDBElement)
                                     getError = True
                                 End If
                             Next
@@ -648,75 +910,50 @@ Public Class KodiInterface
                     If mDBElement.IsOnline OrElse FileUtils.Common.CheckOnlineStatus_Movie(mDBElement, True) Then
                         If mDBElement.NfoPathSpecified Then
                             If mHost IsNot Nothing Then
-                                Dim _APIKodi As New Kodi.APIKodi(mHost)
+                                Dim _APIKodi As New Kodi.APIKodi(mHost, _catchingUp)
 
                                 'connection test
                                 If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                     'run task
                                     If Await Task.Run(Function() _APIKodi.UpdateInfo_Movie(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                        Notifications.NewNotification(
-                                            Notifications.Type.Information,
-                                            Master.eLang.GetString(1422, "Kodi Interface"),
-                                            String.Format("{0} | {1}: {2}",
-                                                          mHost.Label,
-                                                          mDBElement.Movie.Title,
-                                                          Master.eLang.GetString(1444, "Sync OK")
-                                                          ))
+                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                    ElseIf Await WasPostponed(_APIKodi, mHost, mType, mDBElement) Then
+                                        If Not _APIKodi.IsBusy Then getError = True
                                     Else
                                         logger.Warn(String.Concat("[KodiInterface] [", mHost.Label, "] [GenericRunCallBack] | Sync Failed:  ", mDBElement.Movie.Title))
-                                        Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              mHost.Label,
-                                                              mDBElement.Movie.Title,
-                                                              Master.eLang.GetString(1445, "Sync Failed")
-                                                              ))
-                                        getError = True
+                                        If ReportFailure(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, _APIKodi.FailureReason, _catchingUp) Then getError = True
                                     End If
                                 Else
+                                    Remember(mHost, mType, mDBElement)
                                     getError = True
                                 End If
                             Else
-                                For Each tHost As Host In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.Sources.Where(Function(c) c.ContentType = Enums.ContentType.Movie).Count > 0)
-                                    Dim _APIKodi As New Kodi.APIKodi(tHost)
+                                For Each tHost As Host In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.HasSourceFor(mDBElement))
+                                    Dim _APIKodi As New Kodi.APIKodi(tHost, True)
 
                                     'connection test
                                     If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                         'run task
                                         If Await Task.Run(Function() _APIKodi.UpdateInfo_Movie(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                            Notifications.NewNotification(
-                                                Notifications.Type.Information,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.Movie.Title,
-                                                              Master.eLang.GetString(1444, "Sync OK")
-                                                              ))
+                                            Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                        ElseIf Await WasPostponed(_APIKodi, tHost, mType, mDBElement) Then
+                                            If Not _APIKodi.IsBusy Then getError = True
                                         Else
                                             logger.Warn(String.Concat("[KodiInterface] [", tHost.Label, "] [GenericRunCallBack] | Sync Failed:  ", mDBElement.Movie.Title))
-                                            Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.Movie.Title,
-                                                              Master.eLang.GetString(1445, "Sync Failed")
-                                                              ))
-                                            getError = True
+                                            If ReportFailure(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, _APIKodi.FailureReason, True) Then getError = True
                                         End If
                                     Else
+                                        Remember(tHost, mType, mDBElement)
                                         getError = True
                                     End If
                                 Next
                             End If
                         Else
-                            logger.Warn("[KodiInterface] [GenericRunCallBack]: Please Scrape In Ember First!")
-                            'ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.Notification, New List(Of Object)(New Object() {"error", 1, "Kodi Interface", Master.eLang.GetString(1442, "Please Scrape In Ember First!"), Nothing}))
-                            getError = True
+                            If ReportNotScraped(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}) Then getError = True
                         End If
                     Else
                         logger.Warn("[KodiInterface] [GenericRunCallBack]: Not online!")
+                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, False, reason:=ReasonNotReachable)
                         getError = True
                     End If
 
@@ -724,64 +961,40 @@ Public Class KodiInterface
                 Case Enums.ModuleEventType.Sync_MovieSet
                     If mDBElement.MoviesInSetSpecified Then
                         If mHost IsNot Nothing Then
-                            Dim _APIKodi As New Kodi.APIKodi(mHost)
+                            Dim _APIKodi As New Kodi.APIKodi(mHost, _catchingUp)
 
                             'connection test
                             If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                 'run task
                                 If Await Task.Run(Function() _APIKodi.UpdateInfo_MovieSet(mDBElement, _SpecialSettings.SendNotifications)) Then
-                                    Notifications.NewNotification(
-                                        Notifications.Type.Information,
-                                        Master.eLang.GetString(1422, "Kodi Interface"),
-                                        String.Format("{0} | {1}: {2}",
-                                                      mHost.Label,
-                                                      mDBElement.MovieSet.Title,
-                                                      Master.eLang.GetString(1444, "Sync OK")
-                                                      ))
+                                    Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                ElseIf Await WasPostponed(_APIKodi, mHost, mType, mDBElement) Then
+                                    If Not _APIKodi.IsBusy Then getError = True
                                 Else
                                     logger.Warn(String.Concat("[KodiInterface] [", mHost.Label, "] [GenericRunCallBack] | Sync Failed:  ", mDBElement.MovieSet.Title))
-                                    Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              mHost.Label,
-                                                              mDBElement.MovieSet.Title,
-                                                              Master.eLang.GetString(1445, "Sync Failed")
-                                                              ))
-                                    getError = True
+                                    If ReportFailure(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, _APIKodi.FailureReason, _catchingUp) Then getError = True
                                 End If
                             Else
+                                Remember(mHost, mType, mDBElement)
                                 getError = True
                             End If
                         Else
                             For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso Not String.IsNullOrEmpty(f.MovieSetArtworksPath))
-                                Dim _APIKodi As New Kodi.APIKodi(tHost)
+                                Dim _APIKodi As New Kodi.APIKodi(tHost, True)
 
                                 'connection test
                                 If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                     'run task
                                     If Await Task.Run(Function() _APIKodi.UpdateInfo_MovieSet(mDBElement, _SpecialSettings.SendNotifications)) Then
-                                        Notifications.NewNotification(
-                                            Notifications.Type.Information,
-                                            Master.eLang.GetString(1422, "Kodi Interface"),
-                                            String.Format("{0} | {1}: {2}",
-                                                          tHost.Label,
-                                                          mDBElement.MovieSet.Title,
-                                                          Master.eLang.GetString(1444, "Sync OK")
-                                                          ))
+                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                    ElseIf Await WasPostponed(_APIKodi, tHost, mType, mDBElement) Then
+                                        If Not _APIKodi.IsBusy Then getError = True
                                     Else
                                         logger.Warn(String.Concat("[KodiInterface] [", tHost.Label, "] [GenericRunCallBack] | Sync Failed:  ", mDBElement.MovieSet.Title))
-                                        Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.MovieSet.Title,
-                                                              Master.eLang.GetString(1445, "Sync Failed")
-                                                              ))
-                                        getError = True
+                                        If ReportFailure(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, _APIKodi.FailureReason, True) Then getError = True
                                     End If
                                 Else
+                                    Remember(tHost, mType, mDBElement)
                                     getError = True
                                 End If
                             Next
@@ -796,75 +1009,50 @@ Public Class KodiInterface
                     If mDBElement.IsOnline OrElse FileUtils.Common.CheckOnlineStatus_TVEpisode(mDBElement, True) Then
                         If mDBElement.NfoPathSpecified Then
                             If mHost IsNot Nothing Then
-                                Dim _APIKodi As New Kodi.APIKodi(mHost)
+                                Dim _APIKodi As New Kodi.APIKodi(mHost, _catchingUp)
 
                                 'connection test
                                 If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                     'run task
                                     If Await Task.Run(Function() _APIKodi.UpdateInfo_TVEpisode(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                        Notifications.NewNotification(
-                                            Notifications.Type.Information,
-                                            Master.eLang.GetString(1422, "Kodi Interface"),
-                                            String.Format("{0} | {1}: {2}",
-                                                          mHost.Label,
-                                                          mDBElement.TVEpisode.Title,
-                                                          Master.eLang.GetString(1444, "Sync OK")
-                                                          ))
+                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                    ElseIf Await WasPostponed(_APIKodi, mHost, mType, mDBElement) Then
+                                        If Not _APIKodi.IsBusy Then getError = True
                                     Else
                                         logger.Warn(String.Concat("[KodiInterface] [", mHost.Label, "] [GenericRunCallBack] | Sync Failed:  ", mDBElement.TVEpisode.Title))
-                                        Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              mHost.Label,
-                                                              mDBElement.TVEpisode.Title,
-                                                              Master.eLang.GetString(1445, "Sync Failed")
-                                                              ))
-                                        getError = True
+                                        If ReportFailure(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, _APIKodi.FailureReason, _catchingUp) Then getError = True
                                     End If
                                 Else
+                                    Remember(mHost, mType, mDBElement)
                                     getError = True
                                 End If
                             Else
-                                For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.Sources.Where(Function(c) c.ContentType = Enums.ContentType.TV).Count > 0)
-                                    Dim _APIKodi As New Kodi.APIKodi(tHost)
+                                For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.HasSourceFor(mDBElement))
+                                    Dim _APIKodi As New Kodi.APIKodi(tHost, True)
 
                                     'connection test
                                     If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                         'run task
                                         If Await Task.Run(Function() _APIKodi.UpdateInfo_TVEpisode(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                            Notifications.NewNotification(
-                                                Notifications.Type.Information,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.TVEpisode.Title,
-                                                              Master.eLang.GetString(1444, "Sync OK")
-                                                              ))
+                                            Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, True)
+                                        ElseIf Await WasPostponed(_APIKodi, tHost, mType, mDBElement) Then
+                                            If Not _APIKodi.IsBusy Then getError = True
                                         Else
                                             logger.Warn(String.Concat("[KodiInterface] [", tHost.Label, "] [GenericRunCallBack] | Sync Failed:  ", mDBElement.TVEpisode.Title))
-                                            Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.TVEpisode.Title,
-                                                              Master.eLang.GetString(1445, "Sync Failed")
-                                                              ))
-                                            getError = True
+                                            If ReportFailure(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, _APIKodi.FailureReason, True) Then getError = True
                                         End If
                                     Else
+                                        Remember(tHost, mType, mDBElement)
                                         getError = True
                                     End If
                                 Next
                             End If
                         Else
-                            logger.Warn("[KodiInterface] [GenericRunCallBack]: Please Scrape In Ember First!")
-                            'ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.Notification, New List(Of Object)(New Object() {"error", 1, Master.eLang.GetString(1422, "Kodi Interface"), Master.eLang.GetString(1442, "Please Scrape In Ember First!"), Nothing}))
-                            getError = True
+                            If ReportNotScraped(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}) Then getError = True
                         End If
                     Else
                         logger.Warn("[KodiInterface] [GenericRunCallBack]: Not online!")
+                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, False, reason:=ReasonNotReachable)
                         getError = True
                     End If
 
@@ -873,75 +1061,58 @@ Public Class KodiInterface
                     If mDBElement.IsOnline OrElse FileUtils.Common.CheckOnlineStatus_TVShow(mDBElement, True) Then
                         If mDBElement.IDSpecified Then
                             If mHost IsNot Nothing Then
-                                Dim _APIKodi As New Kodi.APIKodi(mHost)
+                                Dim _APIKodi As New Kodi.APIKodi(mHost, _catchingUp)
 
                                 'connection test
                                 If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                     'run task
                                     If Await Task.Run(Function() _APIKodi.UpdateInfo_TVSeason(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                        Notifications.NewNotification(
-                                            Notifications.Type.Information,
-                                            Master.eLang.GetString(1422, "Kodi Interface"),
-                                            String.Format("{0} | {1}: {2}",
-                                                          mHost.Label,
-                                                          mDBElement.TVSeason.Title,
-                                                          Master.eLang.GetString(1444, "Sync OK")
-                                                          ))
+                                        If _APIKodi.Problems.Count > 0 AndAlso Await WasPostponed(_APIKodi, mHost, mType, mDBElement) Then
+                                            If Not _APIKodi.IsBusy Then getError = True
+                                        Else
+                                            Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True, _APIKodi.Problems, isAutomatic:=_catchingUp)
+                                        End If
+                                    ElseIf Await WasPostponed(_APIKodi, mHost, mType, mDBElement) Then
+                                        If Not _APIKodi.IsBusy Then getError = True
                                     Else
                                         logger.Warn(String.Concat("[KodiInterface] [", mHost.Label, "] [GenericRunCallBack] | Sync Failed:  ", mDBElement.TVSeason.Title))
-                                        Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              mHost.Label,
-                                                              mDBElement.TVSeason.Title,
-                                                              Master.eLang.GetString(1445, "Sync Failed")
-                                                              ))
-                                        getError = True
+                                        If ReportFailure(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, _APIKodi.FailureReason, _catchingUp) Then getError = True
                                     End If
                                 Else
+                                    Remember(mHost, mType, mDBElement)
                                     getError = True
                                 End If
                             Else
-                                For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.Sources.Where(Function(c) c.ContentType = Enums.ContentType.TV).Count > 0)
-                                    Dim _APIKodi As New Kodi.APIKodi(tHost)
+                                For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.HasSourceFor(mDBElement))
+                                    Dim _APIKodi As New Kodi.APIKodi(tHost, True)
 
                                     'connection test
                                     If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                         'run task
                                         If Await Task.Run(Function() _APIKodi.UpdateInfo_TVSeason(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                            Notifications.NewNotification(
-                                                Notifications.Type.Information,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.TVSeason.Title,
-                                                              Master.eLang.GetString(1444, "Sync OK")
-                                                              ))
+                                            If _APIKodi.Problems.Count > 0 AndAlso Await WasPostponed(_APIKodi, tHost, mType, mDBElement) Then
+                                                If Not _APIKodi.IsBusy Then getError = True
+                                            Else
+                                                Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, True, _APIKodi.Problems, isAutomatic:=True)
+                                            End If
+                                        ElseIf Await WasPostponed(_APIKodi, tHost, mType, mDBElement) Then
+                                            If Not _APIKodi.IsBusy Then getError = True
                                         Else
                                             logger.Warn(String.Concat("[KodiInterface] [", tHost.Label, "] [GenericRunCallBack] | Sync Failed:  ", mDBElement.TVSeason.Title))
-                                            Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.TVSeason.Title,
-                                                              Master.eLang.GetString(1445, "Sync Failed")
-                                                              ))
-                                            getError = True
+                                            If ReportFailure(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, _APIKodi.FailureReason, True) Then getError = True
                                         End If
                                     Else
+                                        Remember(tHost, mType, mDBElement)
                                         getError = True
                                     End If
                                 Next
                             End If
                         Else
-                            logger.Warn("[KodiInterface] [GenericRunCallBack]: Please Scrape In Ember First!")
-                            'ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.Notification, New List(Of Object)(New Object() {"error", 1, Master.eLang.GetString(1422, "Kodi Interface"), Master.eLang.GetString(1442, "Please Scrape In Ember First!"), Nothing}))
-                            getError = True
+                            If ReportNotScraped(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}) Then getError = True
                         End If
                     Else
                         logger.Warn("[KodiInterface] [GenericRunCallBack]: Not online!")
+                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, False, reason:=ReasonNotReachable)
                         getError = True
                     End If
 
@@ -950,75 +1121,58 @@ Public Class KodiInterface
                     If mDBElement.IsOnline OrElse FileUtils.Common.CheckOnlineStatus_TVShow(mDBElement, True) Then
                         If mDBElement.NfoPathSpecified Then
                             If mHost IsNot Nothing Then
-                                Dim _APIKodi As New Kodi.APIKodi(mHost)
+                                Dim _APIKodi As New Kodi.APIKodi(mHost, _catchingUp)
 
                                 'connection test
                                 If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                     'run task
                                     If Await Task.Run(Function() _APIKodi.UpdateInfo_TVShow(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                        Notifications.NewNotification(
-                                            Notifications.Type.Information,
-                                            Master.eLang.GetString(1422, "Kodi Interface"),
-                                            String.Format("{0} | {1}: {2}",
-                                                          mHost.Label,
-                                                          mDBElement.TVShow.Title,
-                                                          Master.eLang.GetString(1444, "Sync OK")
-                                                          ))
+                                        If _APIKodi.Problems.Count > 0 AndAlso Await WasPostponed(_APIKodi, mHost, mType, mDBElement) Then
+                                            If Not _APIKodi.IsBusy Then getError = True
+                                        Else
+                                            Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True, _APIKodi.Problems, isAutomatic:=_catchingUp)
+                                        End If
+                                    ElseIf Await WasPostponed(_APIKodi, mHost, mType, mDBElement) Then
+                                        If Not _APIKodi.IsBusy Then getError = True
                                     Else
                                         logger.Warn(String.Concat("[KodiInterface] [", mHost.Label, "] [GenericRunCallBack] | Sync Failed:  ", mDBElement.TVShow.Title))
-                                        Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              mHost.Label,
-                                                              mDBElement.TVShow.Title,
-                                                              Master.eLang.GetString(1445, "Sync Failed")
-                                                              ))
-                                        getError = True
+                                        If ReportFailure(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, _APIKodi.FailureReason, _catchingUp) Then getError = True
                                     End If
                                 Else
+                                    Remember(mHost, mType, mDBElement)
                                     getError = True
                                 End If
                             Else
-                                For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.Sources.Where(Function(c) c.ContentType = Enums.ContentType.TV).Count > 0)
-                                    Dim _APIKodi As New Kodi.APIKodi(tHost)
+                                For Each tHost In _SpecialSettings.Hosts.Where(Function(f) f.RealTimeSync AndAlso f.HasSourceFor(mDBElement))
+                                    Dim _APIKodi As New Kodi.APIKodi(tHost, True)
 
                                     'connection test
                                     If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
                                         'run task
                                         If Await Task.Run(Function() _APIKodi.UpdateInfo_TVShow(mDBElement, _SpecialSettings.SendNotifications, GenericSubEventProgressAsync, GenericEventProcess)) Then
-                                            Notifications.NewNotification(
-                                                Notifications.Type.Information,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.TVShow.Title,
-                                                              Master.eLang.GetString(1444, "Sync OK")
-                                                              ))
+                                            If _APIKodi.Problems.Count > 0 AndAlso Await WasPostponed(_APIKodi, tHost, mType, mDBElement) Then
+                                                If Not _APIKodi.IsBusy Then getError = True
+                                            Else
+                                                Report(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, True, _APIKodi.Problems, isAutomatic:=True)
+                                            End If
+                                        ElseIf Await WasPostponed(_APIKodi, tHost, mType, mDBElement) Then
+                                            If Not _APIKodi.IsBusy Then getError = True
                                         Else
                                             logger.Warn(String.Concat("[KodiInterface] [", tHost.Label, "] [GenericRunCallBack] | Sync Failed:  ", mDBElement.TVShow.Title))
-                                            Notifications.NewNotification(
-                                                Notifications.Type.Error,
-                                                Master.eLang.GetString(1422, "Kodi Interface"),
-                                                String.Format("{0} | {1}: {2}",
-                                                              tHost.Label,
-                                                              mDBElement.TVShow.Title,
-                                                              Master.eLang.GetString(1445, "Sync Failed")
-                                                              ))
-                                            getError = True
+                                            If ReportFailure(New KodiTask With {.mDBElement = mDBElement, .mHost = tHost, .mInternalType = mInternalType, .mType = mType}, _APIKodi.FailureReason, True) Then getError = True
                                         End If
                                     Else
+                                        Remember(tHost, mType, mDBElement)
                                         getError = True
                                     End If
                                 Next
                             End If
                         Else
-                            logger.Warn("[KodiInterface] [GenericRunCallBack]: Please Scrape In Ember First!")
-                            'ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.Notification, New List(Of Object)(New Object() {"error", 1, Master.eLang.GetString(1422, "Kodi Interface"), Master.eLang.GetString(1442, "Please Scrape In Ember First!"), Nothing}))
-                            getError = True
+                            If ReportNotScraped(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}) Then getError = True
                         End If
                     Else
                         logger.Warn("[KodiInterface] [GenericRunCallBack]: Not online!")
+                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, False, reason:=ReasonNotReachable)
                         getError = True
                     End If
 
@@ -1048,14 +1202,7 @@ Public Class KodiInterface
                                                             Master.DB.Save_Movie(mDBElement, False, True, False, True, False)
                                                             RaiseEvent GenericEvent(Enums.ModuleEventType.AfterEdit_Movie, New List(Of Object)(New Object() {mDBElement.ID}))
                                                         End If
-                                                        Notifications.NewNotification(
-                                                            Notifications.Type.Information,
-                                                            Master.eLang.GetString(1422, "Kodi Interface"),
-                                                            String.Format("{0} | {1}: {2}",
-                                                                          mHost.Label,
-                                                                          mDBElement.Movie.Title,
-                                                                          Master.eLang.GetString(1444, "Sync OK")
-                                                                          ))
+                                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True)
                                                     End If
                                                 Else
                                                     logger.Warn("[KodiInterface] [GenericRunCallBack]: Please Scrape In Ember First!")
@@ -1080,14 +1227,7 @@ Public Class KodiInterface
                                                             Master.DB.Save_TVEpisode(mDBElement, False, True, False, False, True)
                                                             RaiseEvent GenericEvent(Enums.ModuleEventType.AfterEdit_TVEpisode, New List(Of Object)(New Object() {mDBElement.ID}))
                                                         End If
-                                                        Notifications.NewNotification(
-                                                            Notifications.Type.Information,
-                                                            Master.eLang.GetString(1422, "Kodi Interface"),
-                                                            String.Format("{0} | {1}: {2}",
-                                                                          mHost.Label,
-                                                                          mDBElement.TVEpisode.Title,
-                                                                          Master.eLang.GetString(1444, "Sync OK")
-                                                                          ))
+                                                        Report(New KodiTask With {.mDBElement = mDBElement, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True)
                                                     End If
                                                 Else
                                                     logger.Warn("[KodiInterface] [GenericRunCallBack]: Please Scrape In Ember First!")
@@ -1114,14 +1254,7 @@ Public Class KodiInterface
                                                                     Master.DB.Save_TVEpisode(tEpisode, False, True, False, False, True)
                                                                     RaiseEvent GenericEvent(Enums.ModuleEventType.AfterEdit_TVEpisode, New List(Of Object)(New Object() {tEpisode.ID}))
                                                                 End If
-                                                                Notifications.NewNotification(
-                                                                    Notifications.Type.Information,
-                                                                    Master.eLang.GetString(1422, "Kodi Interface"),
-                                                                    String.Format("{0} | {1}: {2}",
-                                                                                  mHost.Label,
-                                                                                  tEpisode.TVEpisode.Title,
-                                                                                  Master.eLang.GetString(1444, "Sync OK")
-                                                                                  ))
+                                                                Report(New KodiTask With {.mDBElement = tEpisode, .mHost = mHost, .mInternalType = mInternalType, .mType = mType}, True)
                                                             End If
                                                         Else
                                                             logger.Warn("[KodiInterface] [GenericRunCallBack]: Please Scrape In Ember First!")
@@ -1256,10 +1389,9 @@ Public Class KodiInterface
                                 Dim _APIKodi As New Kodi.APIKodi(mHost)
                                 'connection test
                                 If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
+                                    If Await IsScanning(_APIKodi, mHost).ConfigureAwait(False) Then Exit Select
                                     Await _APIKodi.VideoLibrary_Clean.ConfigureAwait(False)
-                                    While Await _APIKodi.IsScanningVideo()
-                                        Threading.Thread.Sleep(1000)
-                                    End While
+                                    Await _APIKodi.WaitForScan(Kodi.APIKodi.ScanWaitLibrary).ConfigureAwait(False)
                                 Else
                                     getError = True
                                 End If
@@ -1271,10 +1403,9 @@ Public Class KodiInterface
                                 Dim _APIKodi As New Kodi.APIKodi(mHost)
                                 'connection test
                                 If Await Task.Run(Function() _APIKodi.GetConnectionToHost) Then
+                                    If Await IsScanning(_APIKodi, mHost).ConfigureAwait(False) Then Exit Select
                                     Await _APIKodi.VideoLibrary_Scan.ConfigureAwait(False)
-                                    While Await _APIKodi.IsScanningVideo()
-                                        Threading.Thread.Sleep(1000)
-                                    End While
+                                    Await _APIKodi.WaitForScan(Kodi.APIKodi.ScanWaitLibrary).ConfigureAwait(False)
                                 Else
                                     getError = True
                                 End If
@@ -1638,6 +1769,7 @@ Public Class KodiInterface
         AddToolStripItem(ts, lblTaskManagerTitle)
         AddToolStripItem(ts, tssTaskManager7)
         AddToolStripItem(ts, tssTaskManager8)
+        RefreshTaskManager()
     End Sub
 
     ''' <summary>
@@ -1646,6 +1778,10 @@ Public Class KodiInterface
     ''' <remarks></remarks>
     Sub Enable()
         PopulateMenus()
+        _catchUpTimer?.Dispose()
+        _catchUpTimer = New Threading.Timer(Sub(f)
+                                                Dim ignored = CatchUp()
+                                            End Sub, Nothing, CatchUpFirstSeconds * 1000, CatchUpSeconds * 1000)
     End Sub
     ''' <summary>
     '''  Actions on module startup (Ember startup) and runtime if module is disabled
@@ -1654,6 +1790,12 @@ Public Class KodiInterface
     ''' 2015/06/27 Cocotus - First implementation, prepared by DanCooper
     ''' Used at module startup(=Ember startup) and during runtime to hide menu buttons of module in Ember
     Sub Disable()
+        _catchUpTimer?.Dispose()
+        _catchUpTimer = Nothing
+        SyncLock TaskList
+            _catchUpList.Clear()
+        End SyncLock
+
         Dim tsi As New ToolStripMenuItem
 
         'mnuMainTools
@@ -1691,6 +1833,8 @@ Public Class KodiInterface
         ts.Items.Remove(tssTaskManager4)
         ts.Items.Remove(tssTaskManager5)
         ts.Items.Remove(tssTaskManager6)
+        ts.Items.Remove(tssTaskManager7)
+        ts.Items.Remove(tssTaskManager8)
     End Sub
     ''' <summary>
     ''' Load and fill controls of settings page of module
@@ -1750,6 +1894,12 @@ Public Class KodiInterface
         _SpecialSettings.GetWatchedStateHost = If(_setup.cbGetWatchedStateHost.SelectedItem IsNot Nothing, _setup.cbGetWatchedStateHost.SelectedItem.ToString(), String.Empty)
 
         SaveSettings()
+        'a Kodi that was deleted or is no longer updated automatically gets nothing later
+        _missed.RemoveAll(Function(f)
+                              Dim host = FindHost(f)
+                              Return host Is Nothing OrElse Not host.RealTimeSync
+                          End Function)
+        _missed.Save(True)
 
         If Enabled Then PopulateMenus()
         If DoDispose Then
@@ -2302,20 +2452,58 @@ Public Class KodiInterface
         End If
     End Sub
 
+    ''' <summary>
+    ''' The task manager is only shown while Ember updates Kodi
+    ''' </summary>
+    Private Sub RefreshTaskManager()
+        Dim owner = lblTaskManagerStatus.Owner
+        If owner Is Nothing Then Return
+        Try
+            If owner.InvokeRequired Then
+                owner.BeginInvoke(New Action(AddressOf RefreshTaskManager))
+            Else
+                Dim show = Not TasksDone
+                For Each item In New ToolStripItem() {lblTaskManagerTitle, lblTaskManagerStatus, tspTaskManager, tssTaskManager1, tssTaskManager2, tssTaskManager3,
+                    tssTaskManager4, tssTaskManager5, tssTaskManager6, tssTaskManager7, tssTaskManager8}
+                    item.Visible = show
+                Next
+            End If
+        Catch ex As InvalidOperationException
+            'the main window is closing
+            logger.Trace(ex.Message)
+        End Try
+    End Sub
+
     Public Sub ChangeTaskManagerStatus(control As ToolStripLabel, value As String)
-        If control.Owner.InvokeRequired Then
-            control.Owner.BeginInvoke(New Delegate_ChangeTaskManagerStatus(AddressOf ChangeTaskManagerStatus), New Object() {control, value})
-        Else
-            control.Text = value
-        End If
+        'no owner: the module has been disabled while it was still working, so nobody can see the task manager
+        Dim owner = control.Owner
+        If owner Is Nothing Then Return
+        Try
+            If owner.InvokeRequired Then
+                owner.BeginInvoke(New Delegate_ChangeTaskManagerStatus(AddressOf ChangeTaskManagerStatus), New Object() {control, value})
+            Else
+                control.Text = value
+            End If
+        Catch ex As InvalidOperationException
+            'the main window is closing
+            logger.Trace(ex.Message)
+        End Try
     End Sub
 
     Public Sub ChangeTaskManagerProgressBar(control As ToolStripProgressBar, value As ProgressBarStyle)
-        If control.Owner.InvokeRequired Then
-            control.Owner.BeginInvoke(New Delegate_ChangeTaskManagerProgressBar(AddressOf ChangeTaskManagerProgressBar), New Object() {control, value})
-        Else
-            control.Style = value
-        End If
+        'no owner: the module has been disabled while it was still working, so nobody can see the task manager
+        Dim owner = control.Owner
+        If owner Is Nothing Then Return
+        Try
+            If owner.InvokeRequired Then
+                owner.BeginInvoke(New Delegate_ChangeTaskManagerProgressBar(AddressOf ChangeTaskManagerProgressBar), New Object() {control, value})
+            Else
+                control.Style = value
+            End If
+        Catch ex As InvalidOperationException
+            'the main window is closing
+            logger.Trace(ex.Message)
+        End Try
     End Sub
 
     Public Sub RemoveToolStripItem_Movies(value As ToolStripItem)
@@ -2436,6 +2624,26 @@ Public Class KodiInterface
     ''' structure used to store Update Movie/TV/Movieset-Tasks for Kodi Interface
     ''' </summary>
     ''' <remarks></remarks>
+    Private Class TaskResult
+
+        Public Property Name As String
+        ''' <summary>
+        ''' Why it failed, in words for the user
+        ''' </summary>
+        Public Property Reason As String
+        Public Property Success As Boolean
+        ''' <summary>
+        ''' Kodi has not added it to its library yet. The user did not ask to send it, so it is not a failure.
+        ''' </summary>
+        Public Property Absent As Boolean
+        ''' <summary>
+        ''' Sent later, because the Kodi was switched off or was scanning its library
+        ''' </summary>
+        Public Property Missed As Boolean
+        Public Property Task As KodiTask
+
+    End Class
+
     Private Structure KodiTask
 
         Dim mDBElement As Database.DBElement
@@ -2607,6 +2815,7 @@ Public Class KodiInterface
         Private _password As String
         Private _port As Integer
         Private _realtimesync As Boolean
+        Private _removeitems As Boolean
         Private _sources As New List(Of Source)
         Private _username As String
 
@@ -2674,6 +2883,19 @@ Public Class KodiInterface
             End Set
         End Property
 
+        ''' <summary>
+        ''' Removes an item from Kodi when it is removed from Ember
+        ''' </summary>
+        <XmlElement("removeitems")>
+        Public Property RemoveItems() As Boolean
+            Get
+                Return _removeitems
+            End Get
+            Set(ByVal value As Boolean)
+                _removeitems = value
+            End Set
+        End Property
+
         <XmlElement("moviesetartworkspath")>
         Public Property MovieSetArtworksPath() As String
             Get
@@ -2724,9 +2946,24 @@ Public Class KodiInterface
             _password = String.Empty
             _port = 8080
             _realtimesync = False
+            _removeitems = False
             _sources.Clear()
             _username = "kodi"
         End Sub
+
+        ''' <summary>
+        ''' Kodi does not need to have all folders of Ember, items in other folders are none of its business
+        ''' </summary>
+        Friend Function HasSourceFor(ByVal tDBElement As Database.DBElement) As Boolean
+            Dim path = If(tDBElement.ContentType = Enums.ContentType.Movie, tDBElement.Filename, tDBElement.ShowPath)
+            Return Sources.Any(Function(f) Not String.IsNullOrEmpty(Kodi.APIKodi.TranslatePath(path, f.LocalPath, f.RemotePath)))
+        End Function
+
+        Friend Function Copy() As Host
+            Dim nHost = DirectCast(MemberwiseClone(), Host)
+            nHost._sources = _sources.Select(Function(f) New Source With {.ContentType = f.ContentType, .LocalPath = f.LocalPath, .RemotePath = f.RemotePath}).ToList
+            Return nHost
+        End Function
 
 #End Region 'Methods
 

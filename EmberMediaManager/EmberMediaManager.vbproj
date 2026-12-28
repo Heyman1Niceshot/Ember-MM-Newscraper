@@ -205,6 +205,9 @@
     <Compile Include="dlgNewVersion.vb">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="dlgReloadAll.vb">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="dlgRestart.Designer.vb">
       <DependentUpon>dlgRestart.vb</DependentUpon>
     </Compile>
