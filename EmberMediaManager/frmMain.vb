@@ -43,6 +43,8 @@ Public Class frmMain
     Friend WithEvents bwMovieScraper As New ComponentModel.BackgroundWorker
     Friend WithEvents bwMovieSetScraper As New ComponentModel.BackgroundWorker
     Private _movieSetTextOnlyAccepted As Boolean = False
+    Private _changeEpisodeIsRunning As Boolean = False
+    Private WithEvents tmrArtworkProblems As New Timer With {.Interval = 2000}
     Friend WithEvents bwReload_Movies As New ComponentModel.BackgroundWorker
     Friend WithEvents bwReload_MovieSets As New ComponentModel.BackgroundWorker
     Friend WithEvents bwReload_TVShows As New ComponentModel.BackgroundWorker
@@ -3822,58 +3824,66 @@ Public Class frmMain
 
         SetControlsEnabled(False, True)
 
-        Dim tmpEpisode As Database.DBElement = Master.DB.Load_TVEpisode(ID, True)
-        Dim tmpShow As Database.DBElement = Master.DB.Load_TVShow(ShowID, False, False)
+        _changeEpisodeIsRunning = True
+        Try
+            Dim tmpEpisode As Database.DBElement = Master.DB.Load_TVEpisode(ID, True)
+            Dim tmpShow As Database.DBElement = Master.DB.Load_TVShow(ShowID, False, False)
 
-        Dim ScrapeModifiers As New Structures.ScrapeModifiers
-        Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.MainNFO, True)
-        Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.withEpisodes, True)
+            Dim ScrapeModifiers As New Structures.ScrapeModifiers
+            Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.MainNFO, True)
+            Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.withEpisodes, True)
 
-        'Getting the episode list scrapes the whole show with all episodes, which can take a while. It used to run on the
-        'UI thread, so Ember looked frozen ("Change Episode makes EMM unresponsive"). Run it on its own STA thread
-        '(scrapers may show dialogs) and keep the UI alive meanwhile.
-        Dim bCancelled As Boolean
-        Dim tScrapeError As Exception = Nothing
-        Dim tScrapeThread As New Threading.Thread(Sub()
-                                                      Try
-                                                          bCancelled = ModulesManager.Instance.ScrapeData_TVShow(tmpShow, ScrapeModifiers, Enums.ScrapeType.SingleScrape, Master.DefaultOptions_TV, True)
-                                                      Catch ex As Exception
-                                                          tScrapeError = ex
-                                                      End Try
-                                                  End Sub)
-        tScrapeThread.SetApartmentState(Threading.ApartmentState.STA)
-        tScrapeThread.IsBackground = True
-        Cursor = Cursors.WaitCursor
-        tScrapeThread.Start()
-        While tScrapeThread.IsAlive
-            Application.DoEvents()
-            tScrapeThread.Join(50)
-        End While
-        Cursor = Cursors.Default
-        If tScrapeError IsNot Nothing Then
-            logger.Error(tScrapeError, "[cmnuEpisodeChange_Click] scraping the episode list failed")
-            bCancelled = True
-        End If
-
-        If Not bCancelled Then
-            If tmpShow.Episodes IsNot Nothing AndAlso tmpShow.Episodes.Count > 0 Then
-                Dim dlgChangeEp As New dlgTVChangeEp(tmpShow)
-                If dlgChangeEp.ShowDialog = DialogResult.OK Then
-                    If dlgChangeEp.Result.Count > 0 Then
-                        If Master.eSettings.TVScraperMetaDataScan Then
-                            MediaInfo.UpdateTVMediaInfo(tmpEpisode)
-                        End If
-                        Master.DB.Change_TVEpisode(tmpEpisode, dlgChangeEp.Result, False)
-                    End If
-                End If
-            Else
-                MessageBox.Show(Master.eLang.GetString(943, "There are no known episodes for this show. Scrape the show, season, or episode and try again."), Master.eLang.GetString(944, "No Known Episodes"), MessageBoxButtons.OK, MessageBoxIcon.Information)
+            'Getting the episode list scrapes the whole show with all episodes, which can take a while. It used to run on the
+            'UI thread, so Ember looked frozen ("Change Episode makes EMM unresponsive"). Run it on its own STA thread
+            '(scrapers may show dialogs) and keep the UI alive meanwhile.
+            Dim bCancelled As Boolean
+            Dim tScrapeError As Exception = Nothing
+            Dim tScrapeThread As New Threading.Thread(Sub()
+                                                          Try
+                                                              bCancelled = ModulesManager.Instance.ScrapeData_TVShow(tmpShow, ScrapeModifiers, Enums.ScrapeType.SingleScrape, Master.DefaultOptions_TV, True)
+                                                          Catch ex As Exception
+                                                              tScrapeError = ex
+                                                          End Try
+                                                      End Sub)
+            tScrapeThread.SetApartmentState(Threading.ApartmentState.STA)
+            tScrapeThread.IsBackground = True
+            Cursor = Cursors.WaitCursor
+            tScrapeThread.Start()
+            While tScrapeThread.IsAlive
+                Application.DoEvents()
+                tScrapeThread.Join(50)
+            End While
+            Cursor = Cursors.Default
+            If tScrapeError IsNot Nothing Then
+                logger.Error(tScrapeError, "[cmnuEpisodeChange_Click] scraping the episode list failed")
+                bCancelled = True
             End If
-        End If
 
-        RefreshRow_TVShow(ShowID, True)
+            If Not bCancelled Then
+                If tmpShow.Episodes IsNot Nothing AndAlso tmpShow.Episodes.Count > 0 Then
+                    Dim dlgChangeEp As New dlgTVChangeEp(tmpShow)
+                    If dlgChangeEp.ShowDialog = DialogResult.OK Then
+                        If dlgChangeEp.Result.Count > 0 Then
+                            If Master.eSettings.TVScraperMetaDataScan Then
+                                MediaInfo.UpdateTVMediaInfo(tmpEpisode)
+                            End If
+                            Master.DB.Change_TVEpisode(tmpEpisode, dlgChangeEp.Result, False)
+                        End If
+                    End If
+                Else
+                    MessageBox.Show(Master.eLang.GetString(943, "There are no known episodes for this show. Scrape the show, season, or episode and try again."), Master.eLang.GetString(944, "No Known Episodes"), MessageBoxButtons.OK, MessageBoxIcon.Information)
+                End If
+            End If
 
-        SetControlsEnabled(True)
+            RefreshRow_TVShow(ShowID, True)
+        Catch ex As Exception
+            logger.Error(ex, "cmnuEpisodeChange_Click")
+            MessageBox.Show(String.Concat(Master.eLang.GetString(99999, "The episode was not changed."), Environment.NewLine, Environment.NewLine, ex.Message), Master.eLang.GetString(772, "Change Episode"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
+        Finally
+            _changeEpisodeIsRunning = False
+            Cursor = Cursors.Default
+            SetControlsEnabled(True)
+        End Try
     End Sub
 
     Private Sub cmnuShowGetMissingEpisodes_Click(ByVal sender As Object, ByVal e As EventArgs) Handles cmnuShowGetMissingEpisodes.Click
@@ -10387,6 +10397,11 @@ Public Class frmMain
             SetStatus("Ember will close when the TV show is saved.")
             Return
         End If
+        If _changeEpisodeIsRunning Then
+            e.Cancel = True
+            SetStatus(Master.eLang.GetString(99999, "Ember is still working on Change Episode. Try again when it has finished."))
+            Return
+        End If
 
         Try
             Dim doSave As Boolean = True
@@ -10800,7 +10815,28 @@ Public Class frmMain
             Activate()
             cmnuTray.Enabled = True
             If Not Functions.CheckIfWindows Then Mono_Shown()
+            If Not Master.isCL Then tmrArtworkProblems.Start()
         End If
+    End Sub
+
+    Private Shared Function JoinForMessage(ByVal lines As IEnumerable(Of String)) As String
+        Const limit As Integer = 15
+        Dim text As String = String.Join(Environment.NewLine, lines.Take(limit))
+        Return If(lines.Count > limit, String.Concat(text, Environment.NewLine, String.Format(Master.eLang.GetString(99999, "... and {0} more"), lines.Count - limit)), text)
+    End Function
+    ''' <summary>
+    ''' Images are saved by many windows and background tasks, so the summary waits until all of them have finished
+    ''' </summary>
+    Private Sub tmrArtworkProblems_Tick(ByVal sender As Object, ByVal e As EventArgs) Handles tmrArtworkProblems.Tick
+        If Not CanFocus OrElse _changeEpisodeIsRunning OrElse IsSavingTVShow OrElse fScanner.IsBusy OrElse bwCleanDB.IsBusy OrElse bwMovieScraper.IsBusy OrElse
+            bwMovieSetScraper.IsBusy OrElse bwTVScraper.IsBusy OrElse bwTVSeasonScraper.IsBusy OrElse bwTVEpisodeScraper.IsBusy OrElse
+            bwReload_Movies.IsBusy OrElse bwReload_MovieSets.IsBusy OrElse bwReload_TVShows.IsBusy OrElse bwRewriteContent.IsBusy Then Return
+        Dim problems = ArtworkProblems.TakeAll()
+        If problems.Count = 0 Then Return
+        MessageBox.Show(String.Concat(Master.eLang.GetString(99999, "Some new images could not be downloaded or saved. Images you already had were kept."), Environment.NewLine, Environment.NewLine,
+                                      JoinForMessage(problems), Environment.NewLine, Environment.NewLine,
+                                      Master.eLang.GetString(99999, "Scrape these items again later.")),
+                        Master.eLang.GetString(99999, "Images Not Updated"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
     End Sub
 
     Private Sub TaskRunCallBack(ByVal mType As Enums.ModuleEventType, ByRef _params As List(Of Object))
