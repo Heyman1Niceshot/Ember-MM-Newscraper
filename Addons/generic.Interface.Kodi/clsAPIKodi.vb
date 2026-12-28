@@ -22,10 +22,10 @@ Imports EmberAPI
 Imports generic.Interface.Kodi.KodiInterface
 Imports NLog
 Imports XBMCRPC
+Imports System.Globalization
 Imports System.IO
 Imports System.Text.RegularExpressions
 Imports System.Web
-Imports Globalization = System.Globalization
 
 Namespace Kodi
 
@@ -40,6 +40,29 @@ Namespace Kodi
         Private _kodi As Client
         'helper object, needed for communication client (notification, eventhandler support)
         Private platformServices As IPlatformServices = New PlatformServices
+        'True: started by a save in Ember, False: started by the user
+        Private ReadOnly _automatic As Boolean
+        'hosts that did not answer, an automatic update does not wait for them again and again
+        Private Shared ReadOnly _unreachable As New Dictionary(Of String, Date)
+        'hosts whose home screen still shows the old details
+        Private Shared ReadOnly _changedHosts As New Dictionary(Of String, Host)
+        'hosts the user has already been told about
+        Private Shared ReadOnly _announced As New HashSet(Of String)
+        'hosts whose running scan the user has already been told about
+        Private Shared ReadOnly _announcedScans As New HashSet(Of String)
+        ''' <summary>
+        ''' Addresses of the Kodis that reported a running scan for longer than the time limit
+        ''' </summary>
+        Private Shared ReadOnly _endlessScans As New HashSet(Of String)
+        ''' <summary>
+        ''' Time limits for a scan of one folder and of the whole library. A Kodi may report a running scan long after it finished.
+        ''' </summary>
+        Friend Shared ScanWaitCrossCheck As TimeSpan = TimeSpan.FromMinutes(1)
+        Friend Shared ScanWaitItem As TimeSpan = TimeSpan.FromMinutes(5)
+        Friend Shared ScanWaitLibrary As TimeSpan = TimeSpan.FromMinutes(60)
+        Private Shared ReadOnly ScanWaitEndless As TimeSpan = TimeSpan.FromSeconds(5)
+        Private Const PingTimeout As Integer = 6000
+        Private Const RetryAfterSeconds As Integer = 60
         'Private NotificationsEnabled As Boolean
 
 
@@ -56,9 +79,9 @@ Namespace Kodi
         ''' <remarks>
         ''' 2015/06/27 Cocotus - First implementation
         ''' </remarks>
-        Public Sub New(ByVal host As KodiInterface.Host)
-            _currenthost = Nothing
+        Public Sub New(ByVal host As KodiInterface.Host, Optional ByVal automatic As Boolean = False)
             _currenthost = host
+            _automatic = automatic
             Init()
         End Sub
         ''' <summary>
@@ -396,6 +419,8 @@ Namespace Kodi
         ''' <param name="tDBElement"></param>
         ''' <returns></returns>
         Private Async Function GetMediaID(ByVal tDBElement As Database.DBElement) As Task(Of Integer)
+            Dim KodiID As Integer = -1
+
             Select Case tDBElement.ContentType
                 Case Enums.ContentType.Movie
                     Dim KodiMovie As Video.Details.Movie = Await Search_Movie(tDBElement).ConfigureAwait(False)
@@ -592,6 +617,102 @@ Namespace Kodi
             Return tPathAndFilename
         End Function
         ''' <summary>
+        ''' Replaces the folder of an Ember source with the folder that Kodi uses for it
+        ''' </summary>
+        ''' <returns>String.Empty if the path is not inside the local folder</returns>
+        Friend Shared Function TranslatePath(ByVal strPath As String, ByVal strLocalFolder As String, ByVal strRemoteFolder As String) As String
+            If String.IsNullOrEmpty(strPath) OrElse String.IsNullOrEmpty(strLocalFolder) OrElse String.IsNullOrEmpty(strRemoteFolder) Then Return String.Empty
+            Dim separators = {Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar}
+            Dim localFolder = strLocalFolder.Trim.TrimEnd(separators)
+            'the separator distinguishes between "D:\Movies" and "D:\Movies Shared"
+            If Not strPath.StartsWith(localFolder, StringComparison.OrdinalIgnoreCase) OrElse
+                (strPath.Length > localFolder.Length AndAlso Not separators.Contains(strPath(localFolder.Length))) Then Return String.Empty
+
+            Dim remoteSeparator = If(strRemoteFolder.Contains(Path.DirectorySeparatorChar), Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            Dim relative = strPath.Substring(localFolder.Length).TrimStart(separators).Replace(Path.DirectorySeparatorChar, remoteSeparator).Replace(Path.AltDirectorySeparatorChar, remoteSeparator)
+            Return String.Concat(strRemoteFolder.Trim.TrimEnd(separators), remoteSeparator, relative)
+        End Function
+        ''' <summary>
+        ''' Selects the images that have to be changed in Kodi. Images that Ember does not know are kept.
+        ''' </summary>
+        ''' <param name="emberArt">Kodi path by image type. Nothing: Ember has no such image, String.Empty: the path is unknown to Kodi</param>
+        ''' <param name="kodiArt">The images that Kodi uses now</param>
+        ''' <param name="numberedFanart">Kodi path of fanart1, fanart2... on the disk. Nothing: unknown, leave them alone</param>
+        ''' <returns>The images to set, and Nothing for the images to remove</returns>
+        Friend Shared Function GetArtworkChanges(ByVal emberArt As Dictionary(Of String, String), ByVal kodiArt As Dictionary(Of String, String), Optional ByVal numberedFanart As Dictionary(Of String, String) = Nothing) As Dictionary(Of String, String)
+            Dim changes As New Dictionary(Of String, String)
+            Dim current = If(kodiArt, New Dictionary(Of String, String))
+            Dim isRemovable = Function(type As String) current.ContainsKey(type) AndAlso Not IsOnlineImage(current(type))
+
+            For Each image In emberArt
+                If Not String.IsNullOrEmpty(image.Value) Then
+                    changes(image.Key) = image.Value
+                ElseIf image.Value Is Nothing AndAlso isRemovable(image.Key) Then
+                    changes(image.Key) = Nothing
+                End If
+            Next
+            If numberedFanart IsNot Nothing Then
+                For Each image In numberedFanart.Where(Function(f) Not String.IsNullOrEmpty(f.Value))
+                    changes(image.Key) = image.Value
+                Next
+                For Each type In current.Keys.Where(Function(f) Regex.IsMatch(f, "^fanart\d+$") AndAlso Not numberedFanart.ContainsKey(f) AndAlso isRemovable(f))
+                    changes(type) = Nothing
+                Next
+            End If
+            Return changes
+        End Function
+        ''' <summary>
+        ''' Kodi has downloaded this image itself, it does not belong to the files that Ember manages
+        ''' </summary>
+        Private Shared Function IsOnlineImage(ByVal kodiPath As String) As Boolean
+            Return Not String.IsNullOrEmpty(kodiPath) AndAlso Regex.IsMatch(Uri.UnescapeDataString(kodiPath), "^(image://)?https?://", RegexOptions.IgnoreCase)
+        End Function
+        ''' <summary>
+        ''' Reads fanart1, fanart2... from the folder of a movie or TV show, as Kodi does
+        ''' </summary>
+        ''' <returns>Nothing if the folder can not be read</returns>
+        Friend Function GetNumberedFanart(ByVal tDBElement As Database.DBElement) As Dictionary(Of String, String)
+            Dim folder As String
+            Dim prefix As String = String.Empty
+            If tDBElement.ContentType = Enums.ContentType.TVShow Then
+                folder = tDBElement.ShowPath
+            Else
+                If FileUtils.Common.isVideoTS(tDBElement.Filename) OrElse FileUtils.Common.isBDRip(tDBElement.Filename) OrElse FileUtils.Common.isStacked(tDBElement.Filename) Then Return Nothing
+                folder = Path.GetDirectoryName(tDBElement.Filename)
+                prefix = String.Concat("(", Regex.Escape(Path.GetFileNameWithoutExtension(tDBElement.Filename)), "-)?")
+            End If
+            Try
+                Dim result As New Dictionary(Of String, String)
+                'the longer name with the movie title is preferred
+                For Each file In New DirectoryInfo(folder).GetFiles("*fanart*").OrderByDescending(Function(f) f.Name.Length)
+                    Dim match = Regex.Match(file.Name, String.Concat("^", prefix, "(?<type>fanart\d+)\.(jpg|png)$"), RegexOptions.IgnoreCase)
+                    Dim type = match.Groups("type").Value.ToLowerInvariant
+                    If match.Success AndAlso Not result.ContainsKey(type) Then result.Add(type, GetRemotePath(file.FullName))
+                Next
+                Return result
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is ArgumentException
+                logger.Warn(ex, String.Format("[APIKodi] [{0}] The numbered fanart in ""{1}"" is left alone", _currenthost.Label, folder))
+                Return Nothing
+            End Try
+        End Function
+        ''' <summary>
+        ''' Unique IDs without empty entries. A second ID of the same type replaces the first one.
+        ''' </summary>
+        Friend Shared Function GetUniqueIDChanges(ByVal emberIDs As IEnumerable(Of KeyValuePair(Of String, String)), ByVal kodiIDs As Dictionary(Of String, String)) As Dictionary(Of String, String)
+            Dim changes As New Dictionary(Of String, String)
+            For Each id In emberIDs.Where(Function(f) Not String.IsNullOrEmpty(f.Key) AndAlso Not String.IsNullOrEmpty(f.Value))
+                changes(id.Key) = id.Value
+            Next
+            'without an ID in Ember the IDs of Kodi are better than none
+            If changes.Count > 0 AndAlso kodiIDs IsNot Nothing Then
+                For Each id In kodiIDs.Where(Function(f) Not changes.ContainsKey(f.Key)).ToList
+                    changes(id.Key) = Nothing
+                Next
+            End If
+            Return changes
+        End Function
+
+        ''' <summary>
         ''' 
         ''' </summary>
         ''' <param name="LocalPath"></param>
@@ -599,35 +720,11 @@ Namespace Kodi
         ''' <remarks>ATTENTION: It's not allowed to use "Remotepath.ToLower" (Kodi can't find UNC sources with wrong case)</remarks>
         Public Function GetRemotePath(ByVal strLocalPath As String) As String
             Dim strRemotePath As String = String.Empty
-            Dim bRemoteIsUNC As Boolean = False
 
-            For Each Source In _currenthost.Sources
-                Dim tLocalSource As String = String.Empty
-                'add a directory separator at the end of the path to distinguish between
-                'D:\Movies
-                'D:\Movies Shared
-                '(needed for "LocalPath.ToLower.StartsWith(tLocalSource)"
-                If Source.LocalPath.Contains(Path.DirectorySeparatorChar) Then
-                    tLocalSource = If(Source.LocalPath.EndsWith(Path.DirectorySeparatorChar), Source.LocalPath, String.Concat(Source.LocalPath, Path.DirectorySeparatorChar)).Trim
-                ElseIf Source.LocalPath.Contains(Path.AltDirectorySeparatorChar) Then
-                    tLocalSource = If(Source.LocalPath.EndsWith(Path.AltDirectorySeparatorChar), Source.LocalPath, String.Concat(Source.LocalPath, Path.AltDirectorySeparatorChar)).Trim
-                End If
-                If strLocalPath.ToLower.StartsWith(tLocalSource.ToLower) Then
-                    Dim tRemoteSource As String = String.Empty
-                    If Source.RemotePath.Contains(Path.DirectorySeparatorChar) Then
-                        tRemoteSource = If(Source.RemotePath.EndsWith(Path.DirectorySeparatorChar), Source.RemotePath, String.Concat(Source.RemotePath, Path.DirectorySeparatorChar)).Trim
-                    ElseIf Source.RemotePath.Contains(Path.AltDirectorySeparatorChar) Then
-                        tRemoteSource = If(Source.RemotePath.EndsWith(Path.AltDirectorySeparatorChar), Source.RemotePath, String.Concat(Source.RemotePath, Path.AltDirectorySeparatorChar)).Trim
-                        bRemoteIsUNC = True
-                    End If
-                    strRemotePath = Regex.Replace(strLocalPath, Regex.Escape(tLocalSource), tRemoteSource, RegexOptions.IgnoreCase)
-                    If bRemoteIsUNC Then
-                        strRemotePath = strRemotePath.Replace(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                    Else
-                        strRemotePath = strRemotePath.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar)
-                    End If
-                    Exit For
-                End If
+            'the longest source wins if one source is inside another one
+            For Each Source In _currenthost.Sources.Where(Function(f) Not String.IsNullOrEmpty(f.LocalPath) AndAlso Not String.IsNullOrEmpty(f.RemotePath)).OrderByDescending(Function(f) f.LocalPath.Length)
+                strRemotePath = TranslatePath(strLocalPath, Source.LocalPath, Source.RemotePath)
+                If Not String.IsNullOrEmpty(strRemotePath) Then Exit For
             Next
 
             If String.IsNullOrEmpty(strRemotePath) Then logger.Error(String.Format("[APIKodi] [{0}] GetRemotePath: ""{1}"" | Source not mapped!", _currenthost.Label, strLocalPath))
@@ -656,37 +753,11 @@ Namespace Kodi
                 Return Nothing
             End If
 
-            Dim HostPath As String = _currenthost.MovieSetArtworksPath
             Dim RemotePath As String = String.Empty
-            Dim RemoteIsUNC As Boolean = False
 
-            For Each Source In Master.eSettings.GetMovieSetsArtworkPaths()
-                Dim tLocalSource As String = String.Empty
-                'add a directory separator at the end of the path to distinguish between
-                'D:\MovieSetsArtwork
-                'D:\MovieSetsArtwork Shared
-                '(needed for "LocalPath.ToLower.StartsWith(tLocalSource)"
-                If Source.Contains(Path.DirectorySeparatorChar) Then
-                    tLocalSource = If(Source.EndsWith(Path.DirectorySeparatorChar), Source, String.Concat(Source, Path.DirectorySeparatorChar)).Trim
-                ElseIf Source.Contains(Path.AltDirectorySeparatorChar) Then
-                    tLocalSource = If(Source.EndsWith(Path.AltDirectorySeparatorChar), Source, String.Concat(Source, Path.AltDirectorySeparatorChar)).Trim
-                End If
-                If strLocalPath.ToLower.StartsWith(tLocalSource.ToLower) Then
-                    Dim tRemoteSource As String = String.Empty
-                    If HostPath.Contains(Path.DirectorySeparatorChar) Then
-                        tRemoteSource = If(HostPath.EndsWith(Path.DirectorySeparatorChar), HostPath, String.Concat(HostPath, Path.DirectorySeparatorChar)).Trim
-                    ElseIf HostPath.Contains(Path.AltDirectorySeparatorChar) Then
-                        tRemoteSource = If(HostPath.EndsWith(Path.AltDirectorySeparatorChar), HostPath, String.Concat(HostPath, Path.AltDirectorySeparatorChar)).Trim
-                        RemoteIsUNC = True
-                    End If
-                    RemotePath = Regex.Replace(strLocalPath, Regex.Escape(tLocalSource), tRemoteSource, RegexOptions.IgnoreCase)
-                    If RemoteIsUNC Then
-                        RemotePath = RemotePath.Replace(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                    Else
-                        RemotePath = RemotePath.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar)
-                    End If
-                    Exit For
-                End If
+            For Each Source In Master.eSettings.GetMovieSetsArtworkPaths().OrderByDescending(Function(f) f.Length)
+                RemotePath = TranslatePath(strLocalPath, Source, _currenthost.MovieSetArtworksPath)
+                If Not String.IsNullOrEmpty(RemotePath) Then Exit For
             Next
 
             Return RemotePath
@@ -706,6 +777,94 @@ Namespace Kodi
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
                 Return Nothing
+            End Try
+        End Function
+        ''' <summary>
+        ''' Finds the Kodi folder that belongs to each Ember source by comparing the names of the folders inside
+        ''' </summary>
+        ''' <param name="localSources">Paths of the Ember sources</param>
+        ''' <param name="kodiSources">Paths of the Kodi sources</param>
+        ''' <returns>Kodi path by Ember source, only for sources that have been recognized</returns>
+        Public Shared Function MatchSources(ByVal kHost As Host, ByVal localSources As IEnumerable(Of String), ByVal kodiSources As IEnumerable(Of String)) As Dictionary(Of String, String)
+            Dim _APIKodi As New APIKodi(kHost)
+            Return MatchSources(localSources, kodiSources, Function(f) Task.Run(Function() _APIKodi.GetFolderNames(f)).Result)
+        End Function
+
+        Friend Shared Function MatchSources(ByVal localSources As IEnumerable(Of String), ByVal kodiSources As IEnumerable(Of String), ByVal getRemoteNames As Func(Of String, HashSet(Of String))) As Dictionary(Of String, String)
+            Const MaxDepth As Integer = 3
+            Dim result As New Dictionary(Of String, String)
+            Dim cache As New Dictionary(Of String, HashSet(Of String))
+            Dim readRemote = Function(folder As String) As HashSet(Of String)
+                                 Dim names As HashSet(Of String) = Nothing
+                                 If Not cache.TryGetValue(folder, names) Then
+                                     names = getRemoteNames(folder)
+                                     cache.Add(folder, names)
+                                 End If
+                                 Return names
+                             End Function
+
+            For Each localSource In localSources
+                Dim localNames As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+                Try
+                    'files are compared too, some sources have no folders
+                    localNames.UnionWith(New DirectoryInfo(localSource).EnumerateFileSystemInfos().Take(500).Select(Function(f) f.Name))
+                Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is ArgumentException
+                    logger.Warn(ex, String.Format("[APIKodi] MatchSources: ""{0}"" can not be read", localSource))
+                End Try
+                If localNames.Count = 0 Then Continue For
+
+                Dim segments = localSource.Split({Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar}, StringSplitOptions.RemoveEmptyEntries)
+                Dim bestScore As Double = 0
+                For Each kodiSource In kodiSources
+                    Dim separator = If(kodiSource.Contains(Path.DirectorySeparatorChar), Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    Dim root = String.Concat(kodiSource.TrimEnd(separator), separator)
+                    'the Ember source can be the Kodi source itself or a folder inside
+                    For depth = 0 To Math.Min(MaxDepth, segments.Length - 1)
+                        Dim candidate = root
+                        For Each segment In segments.Skip(segments.Length - depth)
+                            Dim parentNames = readRemote(candidate)
+                            Dim name = If(parentNames Is Nothing, Nothing, parentNames.FirstOrDefault(Function(f) f.Equals(segment, StringComparison.OrdinalIgnoreCase)))
+                            candidate = If(name Is Nothing, Nothing, String.Concat(candidate, name, separator))
+                            If candidate Is Nothing Then Exit For
+                        Next
+                        If candidate Is Nothing Then Continue For
+                        Dim remoteNames = readRemote(candidate)
+                        If remoteNames Is Nothing OrElse remoteNames.Count = 0 Then Continue For
+                        'Kodi hides some files, so the score counts how many of its names exist in Ember's folder, and how many of the folder it covers
+                        Dim common = remoteNames.Where(Function(f) localNames.Contains(f)).Count
+                        Dim score = common / Math.Max(1, Math.Min(remoteNames.Count, localNames.Count))
+                        If score >= 0.5 AndAlso score > bestScore Then
+                            bestScore = score
+                            result(localSource) = candidate
+                        End If
+                    Next
+                Next
+            Next
+            Return result
+        End Function
+
+        Private Async Function GetFolderNames(ByVal folder As String) As Task(Of HashSet(Of String))
+            Try
+                Dim response = Await _kodi.Files.GetDirectory(folder, Files.Media.files).ConfigureAwait(False)
+                Dim separators = {Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar}
+                Return New HashSet(Of String)(If(response?.files Is Nothing, Enumerable.Empty(Of String), response.files.Select(Function(f) f.file.TrimEnd(separators).Split(separators).Last)))
+            Catch ex As Exception
+                logger.Trace(String.Format("[APIKodi] [{0}] GetFolderNames: ""{1}"" | {2}", _currenthost.Label, folder, ex.Message))
+                Return Nothing
+            End Try
+        End Function
+        ''' <summary>
+        ''' Reads Kodi's "Movie set information folder"
+        ''' </summary>
+        ''' <returns>String.Empty if it is not set</returns>
+        Public Shared Function GetMovieSetFolder(ByVal kHost As Host) As String
+            Try
+                Dim _APIKodi As New APIKodi(kHost)
+                Dim response = Task.Run(Function() _APIKodi._kodi.Settings.GetSettingValue("videolibrary.moviesetsfolder")).Result
+                Return If(response?.value Is Nothing, String.Empty, response.value.ToString)
+            Catch ex As Exception
+                logger.Warn(ex, String.Format("[APIKodi] [{0}] GetMovieSetFolder", kHost.Label))
+                Return String.Empty
             End Try
         End Function
         ''' <summary>
@@ -781,6 +940,7 @@ Namespace Kodi
                 If .ClearLogo.LocalFilePathSpecified Then lImagesToRemove.Add(.ClearLogo.LocalFilePath)
                 If .DiscArt.LocalFilePathSpecified Then lImagesToRemove.Add(.DiscArt.LocalFilePath)
                 If .Fanart.LocalFilePathSpecified Then lImagesToRemove.Add(.Fanart.LocalFilePath)
+                If .Keyart.LocalFilePathSpecified Then lImagesToRemove.Add(.Keyart.LocalFilePath)
                 If .Landscape.LocalFilePathSpecified Then lImagesToRemove.Add(.Landscape.LocalFilePath)
                 If .Poster.LocalFilePathSpecified Then lImagesToRemove.Add(.Poster.LocalFilePath)
             End With
@@ -822,7 +982,41 @@ Namespace Kodi
             Return Nothing
         End Function
 
+        Private Async Function FindMovies(ByVal folder As String, ByVal nameOperator As List.Filter.Operators, ByVal name As String) As Task(Of VideoLibrary.GetMoviesResponse)
+            Dim filter As New List.Filter.MoviesAnd With {.and = New List(Of Object)}
+            filter.and.Add(New List.Filter.Rule.Movies With {
+                           .field = List.Filter.Fields.Movies.path,
+                           .Operator = List.Filter.Operators.Is,
+                           .value = folder
+                           })
+            filter.and.Add(New List.Filter.Rule.Movies With {
+                           .field = List.Filter.Fields.Movies.filename,
+                           .Operator = nameOperator,
+                           .value = name
+                           })
+            Return Await _kodi.VideoLibrary.GetMovies(filter:=filter).ConfigureAwait(False)
+        End Function
+        ''' <summary>
+        ''' A movie in several files has one name in Kodi: "stack://file1 , file2". A comma that belongs to a file is doubled.
+        ''' </summary>
+        Private Function GetNameInStack(ByVal strLocalPath As String) As String
+            Return GetRemotePath(strLocalPath).Replace(",", ",,")
+        End Function
+        ''' <returns>File names without their folder, Nothing if it is not a movie in several files</returns>
+        Friend Shared Function GetStackedFiles(ByVal strKodiFile As String) As List(Of String)
+            Const prefix As String = "stack://"
+            If String.IsNullOrEmpty(strKodiFile) OrElse Not strKodiFile.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) Then Return Nothing
+            Return strKodiFile.Substring(prefix.Length).Split({" , "}, StringSplitOptions.RemoveEmptyEntries).
+                Select(Function(f) f.Replace(",,", ",").Split("/"c, "\"c).Last).ToList
+        End Function
+
+        ''' <summary>
+        ''' The files that Kodi has joined into one movie, Nothing if the last movie was not joined
+        ''' </summary>
+        Private _joinedFiles As List(Of String)
+
         Private Async Function Search_Movie(ByVal tDBElement As Database.DBElement) As Task(Of Video.Details.Movie)
+            _joinedFiles = Nothing
             If _kodi Is Nothing Then
                 logger.Error("[APIKodi] [SearchMovie] No host initialized! Abort!")
                 Return Nothing
@@ -831,32 +1025,33 @@ Namespace Kodi
             Dim kMovies As VideoLibrary.GetMoviesResponse
 
             Dim tPathAndFilename As PathAndFilename = GetPathAndFilename(tDBElement)
-            Dim strFilename As String = If(tPathAndFilename.bSpecialHandling, GetRemotePath(tPathAndFilename.strFilename), tPathAndFilename.strFilename)
             Dim strRemotePath As String = GetRemotePath(tPathAndFilename.strPath)
 
             If Not String.IsNullOrEmpty(strRemotePath) Then
                 Try
-                    Dim filter As New List.Filter.MoviesAnd With {.and = New List(Of Object)}
-                    Dim filterRule_Path As New List.Filter.Rule.Movies With {
-                        .field = List.Filter.Fields.Movies.path,
-                        .Operator = List.Filter.Operators.Is,
-                        .value = strRemotePath
-                    }
-                    filter.and.Add(filterRule_Path)
-                    Dim filterRule_Filename As New List.Filter.Rule.Movies With {
-                        .field = List.Filter.Fields.Movies.filename,
-                        .Operator = If(tPathAndFilename.bSpecialHandling, List.Filter.Operators.contains, List.Filter.Operators.Is),
-                        .value = strFilename
-                    }
-                    filter.and.Add(filterRule_Filename)
-
-                    kMovies = Await _kodi.VideoLibrary.GetMovies(filter:=filter).ConfigureAwait(False)
+                    If Not tPathAndFilename.bSpecialHandling Then
+                        kMovies = Await FindMovies(strRemotePath, List.Filter.Operators.Is, tPathAndFilename.strFilename).ConfigureAwait(False)
+                        If If(kMovies?.movies?.Count, 0) = 0 AndAlso Not FileUtils.Common.isVideoTS(tDBElement.Filename) AndAlso Not FileUtils.Common.isBDRip(tDBElement.Filename) Then
+                            Dim joined = Await FindMovies(strRemotePath, List.Filter.Operators.contains, GetNameInStack(tDBElement.Filename)).ConfigureAwait(False)
+                            If If(joined?.movies?.Count, 0) = 1 Then
+                                _joinedFiles = GetStackedFiles((Await GetFullDetailsByID_Movie(joined.movies(0).movieid).ConfigureAwait(False))?.file)
+                                If _joinedFiles IsNot Nothing Then logger.Warn(String.Format("[APIKodi] [{0}] [SearchMovie] ""{1}"" | Joined by Kodi: {2}", _currenthost.Label, tDBElement.Filename, String.Join(" | ", _joinedFiles)))
+                            End If
+                        End If
+                    ElseIf FileUtils.Common.isStacked(tDBElement.Filename) Then
+                        kMovies = Await FindMovies(strRemotePath, List.Filter.Operators.contains, GetNameInStack(tDBElement.Filename)).ConfigureAwait(False)
+                        'the only part of a movie is a normal file for Kodi
+                        If If(kMovies?.movies?.Count, 0) = 0 Then kMovies = Await FindMovies(strRemotePath, List.Filter.Operators.Is, Path.GetFileName(tDBElement.Filename)).ConfigureAwait(False)
+                    Else
+                        kMovies = Await FindMovies(strRemotePath, List.Filter.Operators.contains, GetRemotePath(tPathAndFilename.strFilename)).ConfigureAwait(False)
+                    End If
                 Catch ex As Exception
                     logger.Error(ex, New StackFrame().GetMethod().Name)
                     Return Nothing
                 End Try
             Else
                 logger.Error(String.Format("[APIKodi] [{0}] [SearchMovie] ""{1}"" | Source not mapped!", _currenthost.Label, tDBElement.Source.Path))
+                Fail(ReasonNotMapped(tDBElement))
                 Return Nothing
             End If
 
@@ -867,13 +1062,16 @@ Namespace Kodi
                         Return kMovies.movies.Item(0)
                     ElseIf kMovies.movies.Count > 1 Then
                         logger.Warn(String.Format("[APIKodi] [{0}] [SearchMovie] ""{1}"" | MORE THAN ONE movie found in host database!", _currenthost.Label, tDBElement.Filename))
+                        Fail(ReasonDuplicate())
                         Return Nothing
                     Else
                         logger.Warn(String.Format("[APIKodi] [{0}] [SearchMovie] ""{1}"" | NOT found in host database!", _currenthost.Label, tDBElement.Filename))
+                        _isAbsent = True
                         Return Nothing
                     End If
                 Else
                     logger.Warn(String.Format("[APIKodi] [{0}] [SearchMovie] ""{1}"" | NOT found in host database!", _currenthost.Label, tDBElement.Filename))
+                    _isAbsent = True
                     Return Nothing
                 End If
             Else
@@ -965,6 +1163,7 @@ Namespace Kodi
                 End Try
             Else
                 logger.Error(String.Format("[APIKodi] [{0}] SearchTVEpisode: ""{1}"" | Source not mapped!", _currenthost.Label, tDBElement.Source.Path))
+                Fail(ReasonNotMapped(tDBElement))
                 Return Nothing
             End If
 
@@ -980,17 +1179,21 @@ Namespace Kodi
                             Return sEpisode(0)
                         ElseIf sEpisode.Count > 1 Then
                             logger.Warn(String.Format("[APIKodi] [{0}] SearchTVEpisode: ""{1}"" | MORE THAN ONE episode found in host database!", _currenthost.Label, tDBElement.Filename))
+                            Fail(ReasonDuplicate())
                             Return Nothing
                         Else
                             logger.Warn(String.Format("[APIKodi] [{0}] SearchTVEpisode: ""{1}"" | NOT found in host database!", _currenthost.Label, tDBElement.Filename))
+                            _isAbsent = True
                             Return Nothing
                         End If
                     Else
                         logger.Warn(String.Format("[APIKodi] [{0}] SearchTVEpisode: ""{1}"" | NOT found in host database!", _currenthost.Label, tDBElement.Filename))
+                        _isAbsent = True
                         Return Nothing
                     End If
                 Else
                     logger.Warn(String.Format("[APIKodi] [{0}] SearchTVEpisode: ""{1}"" | NOT found in host database!", _currenthost.Label, tDBElement.Filename))
+                    _isAbsent = True
                     Return Nothing
                 End If
             Else
@@ -1067,6 +1270,7 @@ Namespace Kodi
                 End Try
             Else
                 logger.Error(String.Format("[APIKodi] [{0}] SearchTVShow: ""{1}"" | Source not mapped!", _currenthost.Label, tDBElement.Source.Path))
+                Fail(ReasonNotMapped(tDBElement))
                 Return Nothing
             End If
 
@@ -1077,13 +1281,16 @@ Namespace Kodi
                         Return kTVShows.tvshows.Item(0)
                     ElseIf kTVShows.tvshows.Count > 1 Then
                         logger.Warn(String.Format("[APIKodi] [{0}] SearchTVShow: ""{1}"" | MORE THAN ONE tv show found in host database!", _currenthost.Label, tDBElement.ShowPath))
+                        Fail(ReasonDuplicate())
                         Return Nothing
                     Else
                         logger.Warn(String.Format("[APIKodi] [{0}] SearchTVShow: ""{1}"" | NOT found in host database!", _currenthost.Label, tDBElement.ShowPath))
+                        _isAbsent = True
                         Return Nothing
                     End If
                 Else
                     logger.Warn(String.Format("[APIKodi] [{0}] SearchTVShow: ""{1}"" | NOT found in host database!", _currenthost.Label, tDBElement.ShowPath))
+                    _isAbsent = True
                     Return Nothing
                 End If
             Else
@@ -1092,21 +1299,229 @@ Namespace Kodi
             End If
         End Function
 
-        Public Async Function GetConnectionToHost() As Task(Of Boolean)
+        ''' <summary>
+        ''' Seasons and episodes of a show that could not be updated, and why
+        ''' </summary>
+        Friend ReadOnly Property Problems As New List(Of KeyValuePair(Of String, String))
+        ''' <summary>
+        ''' Why the last update failed, in words for the user
+        ''' </summary>
+        Friend ReadOnly Property FailureReason As String
+            Get
+                Return If(String.IsNullOrEmpty(_failureReason), Master.eLang.GetString(99999, "Kodi did not accept the change. The log contains the details."), _failureReason)
+            End Get
+        End Property
+
+        Private _failureReason As String = String.Empty
+        ''' <summary>
+        ''' Kodi has answered the search, and does not have the item
+        ''' </summary>
+        Private _isAbsent As Boolean
+        ''' <summary>
+        ''' Kodi does not have the item, and could not search for it because it was scanning its library already
+        ''' </summary>
+        Friend Property IsBusy As Boolean
+        ''' <summary>
+        ''' Keeps the first reason, the others are its consequences
+        ''' </summary>
+        ''' <returns>Always False</returns>
+        Private Function Fail(ByVal reason As String) As Boolean
+            If String.IsNullOrEmpty(_failureReason) Then _failureReason = reason
+            Return False
+        End Function
+
+        Private Shared Function ReasonAnswer(ByVal answer As String) As String
+            Return String.Format(Master.eLang.GetString(99999, "Kodi answered with an error: {0}"), answer)
+        End Function
+
+        Private Shared Function ReasonDuplicate() As String
+            Return Master.eLang.GetString(99999, "Kodi has this file more than once in its library, so Ember cannot tell which one to update.")
+        End Function
+
+        Private Shared Function ReasonNotMapped(ByVal tDBElement As Database.DBElement) As String
+            Return String.Format(Master.eLang.GetString(99999, "The folder ""{0}"" has no matching Kodi folder in the settings of the Kodi Interface."), If(tDBElement.Source?.Path, tDBElement.ShowPath))
+        End Function
+
+        Friend Shared Function ReasonNotFound() As String
+            Return Master.eLang.GetString(99999, "Kodi searched the folder again, but this is still not in its library.")
+        End Function
+
+        Private Shared Function ReasonBusy() As String
+            Return Master.eLang.GetString(99999, "Kodi is scanning its library and does not have this item yet. Send it again when the scan has finished.")
+        End Function
+
+        Private Shared Function ReasonNoEpisodes() As String
+            Return Master.eLang.GetString(99999, "The video files in this folder have no season and episode number in their names, so Kodi cannot add them as a TV show. Rename the episodes, for example S01E01. If these are movies, move them to a movie folder. Then update Ember and send the show again.")
+        End Function
+        ''' <summary>
+        ''' True if the folder has videos, and none of them can be recognized as an episode
+        ''' </summary>
+        Private Shared Function HasNoNumberedEpisodes(ByVal showPath As String) As Boolean
             Try
-                Dim Response = Await _kodi.JSONRPC.Ping
-                _currenthost.APIVersionInfo = Await GetHostJSONVersion()
+                Dim videos = Directory.EnumerateFiles(showPath, "*", SearchOption.AllDirectories).Where(Function(f) Master.eSettings.FileSystemValidExts.Contains(Path.GetExtension(f).ToLower)).ToList
+                Return videos.Count > 0 AndAlso Not videos.Any(Function(f) Scanner.RegexGetTVEpisode(f, -1).Count > 0)
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is ArgumentException
+                Return False
+            End Try
+        End Function
+
+        Private Shared Function ReasonJoined(ByVal files As IEnumerable(Of String)) As String
+            Return String.Format(Master.eLang.GetString(99999, "Kodi has joined these files into one movie: {0}. It does that with names that differ only in the number of the part. To keep them apart, write the number as a word, for example ""Part One"" (video, NFO file and images). Then update Ember, and clean and update the library of Kodi."), String.Join(", ", files))
+        End Function
+
+        Friend Shared Function HasUnreachableHosts() As Boolean
+            SyncLock _unreachable
+                Return _unreachable.Count > 0
+            End SyncLock
+        End Function
+
+        Friend Shared Function Describe(ByVal tDBElement As Database.DBElement) As String
+            If tDBElement Is Nothing Then Return String.Empty
+            Dim show = If(tDBElement.TVShow Is Nothing OrElse String.IsNullOrEmpty(tDBElement.TVShow.Title), Path.GetFileName(If(tDBElement.ShowPath, String.Empty)), tDBElement.TVShow.Title)
+            Select Case tDBElement.ContentType
+                Case Enums.ContentType.Movie
+                    Return tDBElement.Movie.Title
+                Case Enums.ContentType.MovieSet
+                    Return tDBElement.MovieSet.Title
+                Case Enums.ContentType.TVEpisode
+                    Return String.Format("{0} S{1:00}E{2:00} {3}", show, tDBElement.TVEpisode.Season, tDBElement.TVEpisode.Episode, tDBElement.TVEpisode.Title).Trim
+                Case Enums.ContentType.TVSeason
+                    Return String.Format("{0}: {1} {2}", show, Master.eLang.GetString(650, "Season"), tDBElement.TVSeason.Season)
+                Case Else
+                    Return show
+            End Select
+        End Function
+        ''' <summary>
+        ''' Kodi only knows seasons with episodes. Ember also lists seasons, mostly the specials, without any video.
+        ''' </summary>
+        Private Shared Function HasOnlyMissingEpisodes(ByVal tSeason As Database.DBElement) As Boolean
+            If Not tSeason.ShowIDSpecified Then Return False
+            Using sqlCommand = Master.DB.MyVideosDBConn.CreateCommand
+                sqlCommand.CommandText = String.Format("SELECT COUNT(*) > 0 AND MAX(idFile) = -1 FROM episode WHERE idShow={0} AND Season={1};", tSeason.ShowID, tSeason.TVSeason.Season)
+                Dim result = sqlCommand.ExecuteScalar
+                'a new show may not have its episodes in the database yet
+                Return result IsNot Nothing AndAlso Not DBNull.Value.Equals(result) AndAlso Convert.ToInt32(result) = 1
+            End Using
+        End Function
+
+        Private Sub RememberChange()
+            SyncLock _changedHosts
+                _changedHosts(String.Concat(_currenthost.Address, ":", _currenthost.Port)) = _currenthost
+            End SyncLock
+        End Sub
+
+        Friend Shared Function HasChangedHosts() As Boolean
+            SyncLock _changedHosts
+                Return _changedHosts.Count > 0
+            End SyncLock
+        End Function
+        ''' <summary>
+        ''' Kodi shows changed details in its lists at once, but the rows on the home screen are only read again after a library scan.
+        ''' The scan of a folder that does not exist ends immediately, Kodi neither scans nor cleans anything.
+        ''' </summary>
+        Friend Shared Async Function ReloadHomeScreens() As Task
+            Dim hosts As List(Of Host)
+            SyncLock _changedHosts
+                hosts = _changedHosts.Values.ToList
+                _changedHosts.Clear()
+            End SyncLock
+            For Each tHost In hosts
+                Try
+                    Dim api As New APIKodi(tHost, True)
+                    If Not Await api.GetConnectionToHost.ConfigureAwait(False) Then Continue For
+                    'a second scan request would stop a running scan, which reloads the home screen at its end anyway
+                    If Await api.IsScanningVideo.ConfigureAwait(False) Then Continue For
+                    Await api._kodi.VideoLibrary.Scan("special://temp/ember-reload-home-screen/", False).ConfigureAwait(False)
+                    logger.Trace(String.Format("[APIKodi] [{0}] ReloadHomeScreens", tHost.Label))
+                Catch ex As Exception
+                    logger.Error(ex, New StackFrame().GetMethod().Name)
+                End Try
+            Next
+        End Function
+
+        Private Async Function Ping() As Task
+            Dim answer = _kodi.JSONRPC.Ping
+            If Await Task.WhenAny(answer, Task.Delay(PingTimeout)).ConfigureAwait(False) IsNot answer Then
+                'the late answer is not needed, but its error has to be observed
+                Dim ignored = answer.ContinueWith(Sub(f) logger.Trace(f.Exception, "Late answer"), TaskContinuationOptions.OnlyOnFaulted)
+                Throw New TimeoutException(String.Format("No answer within {0} ms", PingTimeout))
+            End If
+            Await answer.ConfigureAwait(False)
+        End Function
+        ''' <summary>
+        ''' Looks quietly if a Kodi is running again. A Kodi that is scanning its library is busy enough.
+        ''' </summary>
+        Friend Shared Async Function IsBack(ByVal host As KodiInterface.Host) As Task(Of Boolean)
+            Dim api As New APIKodi(host, True)
+            Try
+                Await api.Ping().ConfigureAwait(False)
+                If Await api.IsScanRunning.ConfigureAwait(False) Then Return False
+            Catch ex As Exception
+                logger.Trace(String.Format("[APIKodi] [{0}] IsBack | Not yet: {1}", host.Label, ex.Message))
+                Return False
+            End Try
+            Dim address = String.Concat(host.Address, ":", host.Port)
+            SyncLock _unreachable
+                _unreachable.Remove(address)
+                _announced.Remove(address)
+                _announcedScans.Remove(address)
+            End SyncLock
+            Return True
+        End Function
+        ''' <summary>
+        ''' Tells the user once for each scan that the changes have to wait
+        ''' </summary>
+        Friend Shared Sub AnnounceScan(ByVal host As KodiInterface.Host)
+            SyncLock _unreachable
+                If Not _announcedScans.Add(String.Concat(host.Address, ":", host.Port)) Then Return
+            End SyncLock
+            Notifications.NewNotification(Notifications.Type.Information, Master.eLang.GetString(1422, "Kodi Interface"),
+                                          String.Format(Master.eLang.GetString(99999, "The Kodi ""{0}"" is scanning its library. Ember sends the changes for new items when it has finished."), host.Label))
+        End Sub
+        ''' <summary>
+        ''' True if the Kodi answers and does not have this item
+        ''' </summary>
+        Friend Shared Async Function IsMissing(ByVal host As KodiInterface.Host, ByVal tDBElement As Database.DBElement) As Task(Of Boolean)
+            Dim api As New APIKodi(host, True)
+            Return Await api.GetMediaID(tDBElement).ConfigureAwait(False) = -1 AndAlso Await api.GetConnectionToHost.ConfigureAwait(False)
+        End Function
+
+        Public Async Function GetConnectionToHost() As Task(Of Boolean)
+            Dim address = String.Concat(_currenthost.Address, ":", _currenthost.Port)
+            If _automatic Then
+                SyncLock _unreachable
+                    Dim lastFailure As Date
+                    If _unreachable.TryGetValue(address, lastFailure) AndAlso (Date.UtcNow - lastFailure).TotalSeconds < RetryAfterSeconds Then
+                        logger.Warn(String.Format("[APIKodi] [{0}] GetConnectionToHost | Skipped, the host did not answer a moment ago", _currenthost.Label))
+                        Return False
+                    End If
+                End SyncLock
+            End If
+            Try
+                Await Ping().ConfigureAwait(False)
+                _currenthost.APIVersionInfo = Await GetHostJSONVersion().ConfigureAwait(False)
+                SyncLock _unreachable
+                    _unreachable.Remove(address)
+                    _announced.Remove(address)
+                End SyncLock
                 Return True
             Catch ex As Exception
-                logger.Error(ex, New StackFrame().GetMethod().Name)
-                logger.Error(String.Format("[APIKodi] [{0}] TestConnectionToHost | No connection to Host!", _currenthost.Label))
-                Notifications.NewNotification(
-                    Notifications.Type.Error,
-                    Master.eLang.GetString(1422, "Kodi Interface"),
-                    String.Format("{0} | {1}",
-                                  _currenthost.Label,
-                                  "No Connection to Host"
-                                  ))
+                Dim isNew As Boolean
+                SyncLock _unreachable
+                    _unreachable(address) = Date.UtcNow
+                    isNew = _announced.Add(address)
+                End SyncLock
+                If _automatic Then
+                    'a Kodi that is switched off is normal, not an error
+                    Dim notice = String.Format(Master.eLang.GetString(99999, "The Kodi ""{0}"" did not answer. It is probably switched off. Ember sends the changes when it is running again."), _currenthost.Label)
+                    logger.Warn(ex, notice)
+                    'once is enough, until it has been running again
+                    If isNew Then Notifications.NewNotification(Notifications.Type.Warning, Master.eLang.GetString(1422, "Kodi Interface"), notice)
+                    Return False
+                End If
+                Dim text = String.Format(Master.eLang.GetString(99999, "The Kodi ""{0}"" did not answer. It may be switched off. Your changes are saved in Ember."), _currenthost.Label)
+                logger.Error(ex, text)
+                Notifications.NewNotification(Notifications.Type.Error, Master.eLang.GetString(1422, "Kodi Interface"), text)
                 Return False
             End Try
         End Function
@@ -1116,15 +1531,9 @@ Namespace Kodi
                 Dim Response = Await _kodi.JSONRPC.Ping
                 Return True
             Catch ex As Exception
-                logger.Error(ex, New StackFrame().GetMethod().Name)
-                logger.Error(String.Format("[APIKodi] [{0}] TestConnectionToHost | No connection to Host!", _currenthost.Label))
-                Notifications.NewNotification(
-                    Notifications.Type.Error,
-                    Master.eLang.GetString(1422, "Kodi Interface"),
-                    String.Format("{0} | {1}",
-                                  _currenthost.Label,
-                                  "No Connection to Host"
-                                  ))
+                Dim text = String.Format(Master.eLang.GetString(99999, "The Kodi ""{0}"" did not answer. It may be switched off, or its address is wrong."), _currenthost.Label)
+                logger.Error(ex, text)
+                Notifications.NewNotification(Notifications.Type.Error, Master.eLang.GetString(1422, "Kodi Interface"), text)
                 Return False
             End Try
         End Function
@@ -1140,6 +1549,7 @@ Namespace Kodi
         ''' at the moment the movie to update on host is identified by searching and comparing filename of movie(special handling for DVDs/Blurays), meaning there might be problems when filename is appearing more than once in movie library
         ''' </remarks>
         Public Async Function UpdateInfo_Movie(ByVal mDBElement As Database.DBElement, ByVal blnSendHostNotification As Boolean, ByVal GenericSubEvent As IProgress(Of GenericSubEventCallBackAsync), ByVal GenericMainEvent As IProgress(Of GenericEventCallBackAsync)) As Task(Of Boolean)
+            _failureReason = String.Empty
             If _kodi Is Nothing Then
                 logger.Error("[APIKodi] UpdateInfo_Movie: No host initialized! Abort!")
                 Return False
@@ -1153,17 +1563,21 @@ Namespace Kodi
                 'search Movie ID in Kodi DB
                 Dim KodiElement As Video.Details.Movie = Await GetFullDetailsByID_Movie(Await GetMediaID(mDBElement))
 
+                If KodiElement Is Nothing AndAlso _joinedFiles IsNot Nothing Then
+                    'a scan does not separate them
+                    Return Fail(ReasonJoined(_joinedFiles))
+                End If
+
                 'scan movie path
                 If KodiElement Is Nothing Then
                     logger.Trace(String.Format("[APIKodi] [{0}] UpdateMovieInfo: ""{1}"" | NOT found in database, scan directory on host...", _currenthost.Label, mDBElement.Movie.Title))
                     If Await VideoLibrary_ScanPath(mDBElement).ConfigureAwait(False) Then
-                        While Await IsScanningVideo()
-                            Threading.Thread.Sleep(1000)
-                        End While
+                        Await WaitForScan(ScanWaitItem).ConfigureAwait(False)
                         KodiElement = Await GetFullDetailsByID_Movie(Await GetMediaID(mDBElement))
                         If KodiElement IsNot Nothing Then bIsNew = True
                     Else
-                        logger.Error(String.Format("[APIKodi] [{0}] UpdateMovieInfo: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.Movie.Title))
+                        logger.Warn(String.Format("[APIKodi] [{0}] UpdateMovieInfo: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.Movie.Title))
+                        Fail(ReasonNotFound())
                         Return False
                     End If
                 End If
@@ -1172,8 +1586,6 @@ Namespace Kodi
 
                     'string or string.empty
                     Dim mDateAdded As String = If(mDBElement.Movie.DateAddedSpecified, mDBElement.Movie.DateAdded, Nothing)
-                    Dim mImdbnumber As String = mDBElement.Movie.UniqueIDs.IMDbId
-                    Dim mLastPlayed As String = mDBElement.Movie.LastPlayed
                     Dim mMPAA As String = mDBElement.Movie.MPAA
                     Dim mOriginalTitle As String = mDBElement.Movie.OriginalTitle
                     Dim mOutline As String = mDBElement.Movie.Outline
@@ -1190,7 +1602,7 @@ Namespace Kodi
                     Dim mVotes As String = If(Not String.IsNullOrEmpty(mDBElement.Movie.Votes), mDBElement.Movie.Votes, Nothing)
                     If Master.eSettings.GeneralDigitGrpSymbolVotes Then
                         If mDBElement.Movie.VotesSpecified Then
-                            Dim vote As String = Double.Parse(mDBElement.Movie.Votes, Globalization.CultureInfo.InvariantCulture).ToString("N0", Globalization.CultureInfo.CurrentCulture)
+                            Dim vote As String = Double.Parse(mDBElement.Movie.Votes, CultureInfo.InvariantCulture).ToString("N0", CultureInfo.CurrentCulture)
                             If vote IsNot Nothing Then
                                 mVotes = vote
                             End If
@@ -1198,15 +1610,22 @@ Namespace Kodi
                     End If
 
                     'integer or 0
-                    Dim mPlaycount As Integer = If(mDBElement.Movie.PlayCountSpecified, mDBElement.Movie.PlayCount, 0)
-                    Dim mRating As Double = If(mDBElement.Movie.RatingSpecified, CType(Double.Parse(mDBElement.Movie.Rating, Globalization.CultureInfo.InvariantCulture).ToString("N1", Globalization.CultureInfo.CurrentCulture), Double), 0)
-                    Dim mRuntime As Integer = 0
+                    'Kodi knows best what has been watched, Ember only adds to it
+                    Dim mPlaycount As Integer? = Nothing
+                    Dim mLastPlayed As String = Nothing
+                    Dim iEmberPlaycount As Integer = If(mDBElement.Movie.PlayCountSpecified, CType(mDBElement.Movie.PlayCount, Integer), 0)
+                    If iEmberPlaycount > KodiElement.playcount Then
+                        mPlaycount = iEmberPlaycount
+                        If Not String.IsNullOrEmpty(mDBElement.Movie.LastPlayed) Then mLastPlayed = mDBElement.Movie.LastPlayed
+                    End If
+                    Dim mRating As Double? = If(mDBElement.Movie.RatingSpecified, CType(Double.Parse(mDBElement.Movie.Rating, CultureInfo.InvariantCulture).ToString("N1", CultureInfo.CurrentCulture), Double), New Double?)
+                    Dim mRuntime As Integer? = Nothing
                     If mDBElement.Movie.RuntimeSpecified AndAlso Integer.TryParse(mDBElement.Movie.Runtime, 0) Then
                         mRuntime = CType(mDBElement.Movie.Runtime, Integer) * 60 'API requires runtime in seconds
                     End If
                     Dim mTop250 As Integer = mDBElement.Movie.Top250
-                    Dim mUserRating As Integer = mDBElement.Movie.UserRating
-                    Dim mYear As Integer = If(mDBElement.Movie.YearSpecified, CType(mDBElement.Movie.Year, Integer), 0)
+                    Dim mUserRating As Integer? = If(mDBElement.Movie.UserRating > 0, mDBElement.Movie.UserRating, New Integer?)
+                    Dim mYear As Integer? = If(mDBElement.Movie.YearSpecified, CType(mDBElement.Movie.Year, Integer), New Integer?)
 
                     'arrays
                     'Countries
@@ -1260,34 +1679,23 @@ Namespace Kodi
                         {"landscape", mLandscape},
                         {"poster", mPoster}
                     }
-                    'remove other artwork stored in Kodi's database
-                    For Each oldArtwork In KodiElement.art.Where(Function(f) Not mArtwork.ContainsKey(f.Key) AndAlso Not f.Key.StartsWith("set"))
-                        mArtwork.Add(oldArtwork.Key, Nothing)
-                    Next
+                    'images that Ember does not know stay in Kodi
+                    mArtwork = GetArtworkChanges(mArtwork, KodiElement.art, GetNumberedFanart(mDBElement))
 
                     'UniquieIDs
-                    Dim mUniqueID As New Dictionary(Of String, String)
-                    For Each nUniqueID In mDBElement.Movie.UniqueIDs.Items
-                        mUniqueID.Add(nUniqueID.Type, nUniqueID.Value)
-                    Next
-                    'remove other unique ID's stored in Kodi's database
-                    If KodiElement.uniqueid IsNot Nothing Then
-                        For Each oldUniqueID In KodiElement.uniqueid.Where(Function(f) Not mUniqueID.ContainsKey(f.Key))
-                            mUniqueID.Add(oldUniqueID.Key, Nothing)
-                        Next
-                    End If
+                    Dim mUniqueID = GetUniqueIDChanges(mDBElement.Movie.UniqueIDs.Items.Select(Function(f) New KeyValuePair(Of String, String)(f.Type, f.Value)), KodiElement.uniqueid)
 
                     'Ratings
                     Dim mRatings As New Dictionary(Of String, Video.Rating)
                     For Each nRating In mDBElement.Movie.Ratings.Items.Where(Function(f) f.ValueNormalizedSpezified)
-                        mRatings.Add(nRating.Type, New Video.Rating With {
+                        mRatings(nRating.Type) = New Video.Rating With {
                                      .[default] = nRating.IsDefault,
                                      .rating = nRating.ValueNormalized,
                                      .votes = nRating.Votes
-                                     })
+                                     }
                     Next
                     'remove other ratings stored in Kodi's database
-                    If KodiElement.ratings IsNot Nothing Then
+                    If mRatings.Count > 0 AndAlso KodiElement.ratings IsNot Nothing Then
                         For Each oldRating In KodiElement.ratings.Where(Function(f) Not mRatings.ContainsKey(f.Key))
                             mRatings.Add(oldRating.Key, Nothing)
                         Next
@@ -1300,7 +1708,6 @@ Namespace Kodi
                         dateadded:=mDateAdded,
                         director:=mDirectorList,
                         genre:=mGenreList,
-                        imdbnumber:=mImdbnumber,
                         lastplayed:=mLastPlayed,
                         mpaa:=mMPAA,
                         originaltitle:=mOriginalTitle,
@@ -1320,6 +1727,7 @@ Namespace Kodi
                         title:=mTitle,
                         top250:=mTop250,
                         trailer:=mTrailer,
+                        uniqueid:=mUniqueID,
                         userrating:=mUserRating,
                         votes:=mVotes,
                         writer:=mWriterList,
@@ -1328,6 +1736,7 @@ Namespace Kodi
 
                     If response.Contains("error") Then
                         logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_Movie: {1}", _currenthost.Label, response))
+                        Fail(ReasonAnswer(response))
                         Return False
                     Else
                         'Remove old textures (cache)
@@ -1339,15 +1748,18 @@ Namespace Kodi
                         End If
 
                         logger.Trace(String.Format("[APIKodi] [{0}] UpdateInfo_Movie: ""{1}"" | {2} on host", _currenthost.Label, mDBElement.Movie.Title, If(bIsNew, "Added", "Updated")))
+                        RememberChange()
                         Return True
                     End If
                 Else
-                    logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_Movie: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.Movie.Title))
+                    logger.Warn(String.Format("[APIKodi] [{0}] UpdateInfo_Movie: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.Movie.Title))
+                    Fail(ReasonNotFound())
                     Return False
                 End If
 
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
+                Fail(ReasonAnswer(ex.GetBaseException.Message))
                 Return False
             End Try
         End Function
@@ -1362,6 +1774,7 @@ Namespace Kodi
         ''' updates all movieset fields which are filled/set in Ember (also paths of images)
         ''' </remarks>
         Public Async Function UpdateInfo_MovieSet(ByVal mDBElement As Database.DBElement, ByVal blnSendHostNotification As Boolean) As Task(Of Boolean)
+            _failureReason = String.Empty
             If _kodi Is Nothing Then
                 logger.Error("[APIKodi] UpdateInfo_MovieSet: No host initialized! Abort!")
                 Return False
@@ -1376,7 +1789,8 @@ Namespace Kodi
                 Dim KodiElement As Video.Details.MovieSet = Await GetFullDetailsByID_MovieSet(Await GetMediaID(mDBElement))
 
                 If KodiElement Is Nothing Then
-                    logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_MovieSet: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.MovieSet.Title))
+                    logger.Warn(String.Format("[APIKodi] [{0}] UpdateInfo_MovieSet: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.MovieSet.Title))
+                    Fail(Master.eLang.GetString(99999, "Kodi has no movie set with this name."))
                     Return False
                     'what to do in this case?
                     'Await VideoLibrary_ScanPath(uMovieset).ConfigureAwait(False)
@@ -1419,10 +1833,8 @@ Namespace Kodi
                         {"landscape", mLandscape},
                         {"poster", mPoster}
                     }
-                    'remove other artwork stored in Kodi's database
-                    For Each oldArtwork In KodiElement.art.Where(Function(f) Not mArtwork.ContainsKey(f.Key))
-                        mArtwork.Add(oldArtwork.Key, Nothing)
-                    Next
+                    'images that Ember does not know stay in Kodi
+                    mArtwork = GetArtworkChanges(mArtwork, KodiElement.art)
 
                     Dim response As String = Await _kodi.VideoLibrary.SetMovieSetDetails(
                         KodiElement.setid,
@@ -1433,6 +1845,7 @@ Namespace Kodi
 
                     If response.Contains("error") Then
                         logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_MovieSet: {1}", _currenthost.Label, response))
+                        Fail(ReasonAnswer(response))
                         Return False
                     Else
                         'Remove old textures (cache)
@@ -1443,15 +1856,18 @@ Namespace Kodi
                             Await SendMessage("Ember Media Manager", If(bIsNew, Master.eLang.GetString(881, "Added"), Master.eLang.GetString(1408, "Updated")) & ": " & mDBElement.MovieSet.Title).ConfigureAwait(False)
                         End If
                         logger.Trace(String.Format("[APIKodi] [{0}] UpdateInfo_MovieSet: ""{1}"" | {2} on host", _currenthost.Label, mDBElement.MovieSet.Title, If(bIsNew, "Added", "Updated")))
+                        RememberChange()
                         Return True
                     End If
                 Else
-                    logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_MovieSet: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.MovieSet.Title))
+                    logger.Warn(String.Format("[APIKodi] [{0}] UpdateInfo_MovieSet: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.MovieSet.Title))
+                    Fail(Master.eLang.GetString(99999, "Kodi has no movie set with this name."))
                     Return False
                 End If
 
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
+                Fail(ReasonAnswer(ex.GetBaseException.Message))
                 Return False
             End Try
         End Function
@@ -1467,6 +1883,7 @@ Namespace Kodi
         ''' at the moment episode on host is identified by searching and comparing filename of episode
         ''' </remarks>
         Public Async Function UpdateInfo_TVEpisode(ByVal mDBElement As Database.DBElement, ByVal blnSendHostNotification As Boolean, ByVal GenericSubEvent As IProgress(Of GenericSubEventCallBackAsync), ByVal GenericMainEvent As IProgress(Of GenericEventCallBackAsync)) As Task(Of Boolean)
+            _failureReason = String.Empty
             If _kodi Is Nothing Then
                 logger.Error("[APIKodi] UpdateInfo_TVEpisode: No host initialized! Abort!")
                 Return False
@@ -1484,13 +1901,12 @@ Namespace Kodi
                 If KodiElement Is Nothing Then
                     logger.Trace(String.Format("[APIKodi] [{0}] UpdateTVEpisodeInfo: ""{1}"" | NOT found in database, scan directory on host...", _currenthost.Label, mDBElement.TVEpisode.Title))
                     If Await VideoLibrary_ScanPath(mDBElement).ConfigureAwait(False) Then
-                        While Await IsScanningVideo()
-                            Threading.Thread.Sleep(1000)
-                        End While
+                        Await WaitForScan(ScanWaitItem).ConfigureAwait(False)
                         KodiElement = Await GetFullDetailsByID_TVEpisode(Await GetMediaID(mDBElement))
                         If KodiElement IsNot Nothing Then bIsNew = True
                     Else
-                        logger.Error(String.Format("[APIKodi] [{0}] UpdateTVEpisodeInfo: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVEpisode.Title))
+                        logger.Warn(String.Format("[APIKodi] [{0}] UpdateTVEpisodeInfo: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVEpisode.Title))
+                        Fail(ReasonNotFound())
                         Return False
                     End If
                 End If
@@ -1499,8 +1915,7 @@ Namespace Kodi
 
                     'string or string.empty
                     Dim mAired As String = mDBElement.TVEpisode.Aired
-                    Dim mDateAdded As String = mDBElement.TVEpisode.DateAdded
-                    Dim mLastPlayed As String = mDBElement.TVEpisode.LastPlayed
+                    Dim mDateAdded As String = If(String.IsNullOrEmpty(mDBElement.TVEpisode.DateAdded), Nothing, mDBElement.TVEpisode.DateAdded)
                     Dim mPlot As String = mDBElement.TVEpisode.Plot
                     Dim mTitle As String = mDBElement.TVEpisode.Title
 
@@ -1508,7 +1923,7 @@ Namespace Kodi
                     Dim mVotes As String = If(Not String.IsNullOrEmpty(mDBElement.TVEpisode.Votes), mDBElement.TVEpisode.Votes, Nothing)
                     If Master.eSettings.GeneralDigitGrpSymbolVotes Then
                         If mDBElement.TVEpisode.VotesSpecified Then
-                            Dim vote As String = Double.Parse(mDBElement.TVEpisode.Votes, Globalization.CultureInfo.InvariantCulture).ToString("N0", Globalization.CultureInfo.CurrentCulture)
+                            Dim vote As String = Double.Parse(mDBElement.TVEpisode.Votes, CultureInfo.InvariantCulture).ToString("N0", CultureInfo.CurrentCulture)
                             If vote IsNot Nothing Then
                                 mVotes = vote
                             End If
@@ -1516,13 +1931,20 @@ Namespace Kodi
                     End If
 
                     'integer or 0
-                    Dim mPlaycount As Integer = If(mDBElement.TVEpisode.PlaycountSpecified, CType(mDBElement.TVEpisode.Playcount, Integer), 0)
-                    Dim mRating As Double = If(mDBElement.TVEpisode.RatingSpecified, CType(Double.Parse(mDBElement.TVEpisode.Rating, Globalization.CultureInfo.InvariantCulture).ToString("N1", Globalization.CultureInfo.CurrentCulture), Double), 0)
-                    Dim mRuntime As Integer = 0
+                    'Kodi knows best what has been watched, Ember only adds to it
+                    Dim mPlaycount As Integer? = Nothing
+                    Dim mLastPlayed As String = Nothing
+                    Dim iEmberPlaycount As Integer = If(mDBElement.TVEpisode.PlaycountSpecified, CType(mDBElement.TVEpisode.Playcount, Integer), 0)
+                    If iEmberPlaycount > KodiElement.playcount Then
+                        mPlaycount = iEmberPlaycount
+                        If Not String.IsNullOrEmpty(mDBElement.TVEpisode.LastPlayed) Then mLastPlayed = mDBElement.TVEpisode.LastPlayed
+                    End If
+                    Dim mRating As Double? = If(mDBElement.TVEpisode.RatingSpecified, CType(Double.Parse(mDBElement.TVEpisode.Rating, CultureInfo.InvariantCulture).ToString("N1", CultureInfo.CurrentCulture), Double), New Double?)
+                    Dim mRuntime As Integer? = Nothing
                     If mDBElement.TVEpisode.RuntimeSpecified AndAlso Integer.TryParse(mDBElement.TVEpisode.Runtime, 0) Then
                         mRuntime = CType(mDBElement.TVEpisode.Runtime, Integer) * 60 'API requires runtime in seconds
                     End If
-                    Dim mUserRating As Integer = mDBElement.TVEpisode.UserRating
+                    Dim mUserRating As Integer? = If(mDBElement.TVEpisode.UserRating > 0, mDBElement.TVEpisode.UserRating, New Integer?)
 
                     'arrays
                     'Directors
@@ -1542,34 +1964,23 @@ Namespace Kodi
                         {"fanart", mFanart},
                         {"thumb", mPoster}
                     }
-                    'remove other artwork stored in Kodi's database
-                    For Each oldArtwork In KodiElement.art.Where(Function(f) Not mArtwork.ContainsKey(f.Key) AndAlso Not f.Key.Contains("."))
-                        mArtwork.Add(oldArtwork.Key, Nothing)
-                    Next
+                    'images that Ember does not know stay in Kodi
+                    mArtwork = GetArtworkChanges(mArtwork, KodiElement.art)
 
                     'UniquieIDs
-                    Dim mUniqueID As New Dictionary(Of String, String)
-                    For Each nUniqueID In mDBElement.TVEpisode.UniqueIDs.Items
-                        mUniqueID.Add(nUniqueID.Type, nUniqueID.Value)
-                    Next
-                    'remove other unique ID's stored in Kodi's database
-                    If KodiElement.uniqueid IsNot Nothing Then
-                        For Each oldUniqueID In KodiElement.uniqueid.Where(Function(f) Not mUniqueID.ContainsKey(f.Key))
-                            mUniqueID.Add(oldUniqueID.Key, Nothing)
-                        Next
-                    End If
+                    Dim mUniqueID = GetUniqueIDChanges(mDBElement.TVEpisode.UniqueIDs.Items.Select(Function(f) New KeyValuePair(Of String, String)(f.Type, f.Value)), KodiElement.uniqueid)
 
                     'Ratings
                     Dim mRatings As New Dictionary(Of String, Video.Rating)
                     For Each nRating In mDBElement.TVEpisode.Ratings.Items.Where(Function(f) f.ValueNormalizedSpezified)
-                        mRatings.Add(nRating.Type, New Video.Rating With {
+                        mRatings(nRating.Type) = New Video.Rating With {
                                      .[default] = nRating.IsDefault,
                                      .rating = nRating.ValueNormalized,
                                      .votes = nRating.Votes
-                                     })
+                                     }
                     Next
                     'remove other ratings stored in Kodi's database
-                    If KodiElement.ratings IsNot Nothing Then
+                    If mRatings.Count > 0 AndAlso KodiElement.ratings IsNot Nothing Then
                         For Each oldRating In KodiElement.ratings.Where(Function(f) Not mRatings.ContainsKey(f.Key))
                             mRatings.Add(oldRating.Key, Nothing)
                         Next
@@ -1596,6 +2007,7 @@ Namespace Kodi
 
                     If response.Contains("error") Then
                         logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_TVEpisode: {1}", _currenthost.Label, response))
+                        Fail(ReasonAnswer(response))
                         Return False
                     Else
                         'Remove old textures (cache)
@@ -1607,14 +2019,17 @@ Namespace Kodi
                         End If
 
                         logger.Trace(String.Format("[APIKodi] [{0}] UpdateInfo_TVEpisode: ""{1}"" | {2} on host", _currenthost.Label, mDBElement.TVEpisode.Title, If(bIsNew, "Added", "Updated")))
+                        RememberChange()
                         Return True
                     End If
                 Else
-                    logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_TVEpisode: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVEpisode.Title))
+                    logger.Warn(String.Format("[APIKodi] [{0}] UpdateInfo_TVEpisode: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVEpisode.Title))
+                    Fail(ReasonNotFound())
                     Return False
                 End If
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
+                Fail(ReasonAnswer(ex.GetBaseException.Message))
                 Return False
             End Try
         End Function
@@ -1629,6 +2044,7 @@ Namespace Kodi
         ''' updates all movieset fields which are filled/set in Ember (also paths of images)
         ''' </remarks>
         Public Async Function UpdateInfo_TVSeason(ByVal mDBElement As Database.DBElement, ByVal blnSendHostNotification As Boolean, ByVal GenericSubEvent As IProgress(Of GenericSubEventCallBackAsync), ByVal GenericMainEvent As IProgress(Of GenericEventCallBackAsync)) As Task(Of Boolean)
+            _failureReason = String.Empty
             If _kodi Is Nothing Then
                 logger.Warn("[APIKodi] UpdateInfo_TVSeason: No host initialized! Abort!")
                 Return False
@@ -1642,6 +2058,10 @@ Namespace Kodi
             End If
 
             Try
+                If HasOnlyMissingEpisodes(mDBElement) Then
+                    logger.Trace(String.Format("[APIKodi] [{0}] UpdateInfo_TVSeason: ""{1}: Season {2}"" | Skipped, there are no videos", _currenthost.Label, mDBElement.ShowPath, mDBElement.TVSeason.Season))
+                    Return True
+                End If
                 logger.Trace(String.Format("[APIKodi] [{0}] UpdateInfo_TVSeason: ""{1}: Season {2}"" | Start syncing process...", _currenthost.Label, mDBElement.ShowPath, mDBElement.TVSeason.Season))
 
                 'search TVSeason ID in Kodi DB
@@ -1651,13 +2071,12 @@ Namespace Kodi
                 If KodiElement Is Nothing Then
                     logger.Trace(String.Format("[APIKodi] [{0}] UpdateTVSeasonInfo: ""{1}: Season {2}"" | NOT found in database, scan directory on host...", _currenthost.Label, mDBElement.ShowPath, mDBElement.TVSeason.Season))
                     If Await VideoLibrary_ScanPath(mDBElement).ConfigureAwait(False) Then
-                        While Await IsScanningVideo()
-                            Threading.Thread.Sleep(1000)
-                        End While
+                        Await WaitForScan(ScanWaitItem).ConfigureAwait(False)
                         KodiElement = Await GetFullDetailsByID_TVSeason(Await GetMediaID(mDBElement))
                         If KodiElement IsNot Nothing Then bIsNew = True
                     Else
-                        logger.Error(String.Format("[APIKodi] [{0}] UpdateTVSeasonInfo: ""{1}: Season {2}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.ShowPath, mDBElement.TVSeason.Season))
+                        logger.Warn(String.Format("[APIKodi] [{0}] UpdateTVSeasonInfo: ""{1}: Season {2}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.ShowPath, mDBElement.TVSeason.Season))
+                        Fail(ReasonNotFound())
                         Return False
                     End If
                 End If
@@ -1683,10 +2102,8 @@ Namespace Kodi
                         {"landscape", mLandscape},
                         {"poster", mPoster}
                     }
-                    'remove other artwork stored in Kodi's database
-                    For Each oldArtwork In KodiElement.art.Where(Function(f) Not mArtwork.ContainsKey(f.Key))
-                        mArtwork.Add(oldArtwork.Key, Nothing)
-                    Next
+                    'images that Ember does not know stay in Kodi
+                    mArtwork = GetArtworkChanges(mArtwork, KodiElement.art)
 
                     Dim response As String = Await _kodi.VideoLibrary.SetSeasonDetails(
                         KodiElement.seasonid,
@@ -1695,6 +2112,7 @@ Namespace Kodi
 
                     If response.Contains("error") Then
                         logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_TVSeason: {1}", _currenthost.Label, response))
+                        Fail(ReasonAnswer(response))
                         Return False
                     Else
                         'Remove old textures (cache)
@@ -1707,22 +2125,25 @@ Namespace Kodi
 
                         'Sync Episodes
                         If mDBElement.EpisodesSpecified Then
-                            For Each tEpisode As Database.DBElement In mDBElement.Episodes
+                            For Each tEpisode As Database.DBElement In mDBElement.Episodes.Where(Function(f) f.FilenameSpecified)
                                 If tEpisode.TVShow Is Nothing Then Master.DB.Load_TVShowInfoIntoDBElement(tEpisode, mDBElement)
-                                Await Task.Run(Function() UpdateInfo_TVEpisode(tEpisode, blnSendHostNotification, GenericSubEvent, GenericMainEvent))
+                                If Not Await Task.Run(Function() UpdateInfo_TVEpisode(tEpisode, blnSendHostNotification, GenericSubEvent, GenericMainEvent)) Then Problems.Add(New KeyValuePair(Of String, String)(Describe(tEpisode), FailureReason))
                             Next
                         End If
 
                         logger.Trace(String.Format("[APIKodi] [{0}] UpdateInfo_TVSeason: ""{1}: Season {2}"" | {3} on host", _currenthost.Label, mDBElement.ShowPath, mDBElement.TVSeason.Season, If(bIsNew, "Added", "Updated")))
+                        RememberChange()
                         Return True
                     End If
                 Else
-                    logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_TVSeason: ""{1}: Season {2}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.ShowPath, mDBElement.TVSeason.Season))
+                    logger.Warn(String.Format("[APIKodi] [{0}] UpdateInfo_TVSeason: ""{1}: Season {2}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.ShowPath, mDBElement.TVSeason.Season))
+                    Fail(ReasonNotFound())
                     Return False
                 End If
 
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
+                Fail(ReasonAnswer(ex.GetBaseException.Message))
                 Return False
             End Try
         End Function
@@ -1738,6 +2159,7 @@ Namespace Kodi
         ''' at the moment TVShow on host is identified by searching and comparing path of TVShow
         ''' </remarks>
         Public Async Function UpdateInfo_TVShow(ByVal mDBElement As Database.DBElement, ByVal blnSendHostNotification As Boolean, ByVal GenericSubEvent As IProgress(Of GenericSubEventCallBackAsync), ByVal GenericMainEvent As IProgress(Of GenericEventCallBackAsync)) As Task(Of Boolean)
+            _failureReason = String.Empty
             If _kodi Is Nothing Then
                 logger.Error("[APIKodi] UpdateInfo_TVShow: No host initialized! Abort!")
                 Return False
@@ -1755,13 +2177,12 @@ Namespace Kodi
                 If KodiElement Is Nothing Then
                     logger.Trace(String.Format("[APIKodi] [{0}] UpdateTVShowInfo: ""{1}"" | NOT found in database, scan directory on host...", _currenthost.Label, mDBElement.TVShow.Title))
                     If Await VideoLibrary_ScanPath(mDBElement).ConfigureAwait(False) Then
-                        While Await IsScanningVideo()
-                            Threading.Thread.Sleep(1000)
-                        End While
+                        Await WaitForScan(ScanWaitItem).ConfigureAwait(False)
                         KodiElement = Await GetFullDetailsByID_TVShow(Await GetMediaID(mDBElement))
                         If KodiElement IsNot Nothing Then bIsNew = True
                     Else
-                        logger.Error(String.Format("[APIKodi] [{0}] UpdateTVShowInfo: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVShow.Title))
+                        logger.Warn(String.Format("[APIKodi] [{0}] UpdateTVShowInfo: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVShow.Title))
+                        Fail(If(HasNoNumberedEpisodes(mDBElement.ShowPath), ReasonNoEpisodes(), ReasonNotFound()))
                         Return False
                     End If
                 End If
@@ -1773,8 +2194,7 @@ Namespace Kodi
                     ' Dim mLastPlayed As String = If(uEpisode.TVEp.LastPlayedSpecified, Web.HttpUtility.JavaScriptStringEncode(uEpisode.TVEp.LastPlayed, True), "null")
 
                     'string or string.empty
-                    Dim mEpisodeGuide As String = mDBElement.TVShow.EpisodeGuide.URL
-                    Dim mImdbnumber As String = mDBElement.TVShow.UniqueIDs.TVDbId.ToString
+                    Dim mEpisodeGuide As String = If(String.IsNullOrEmpty(mDBElement.TVShow.EpisodeGuide.URL), Nothing, mDBElement.TVShow.EpisodeGuide.URL)
                     Dim mMPAA As String = mDBElement.TVShow.MPAA
                     Dim mOriginalTitle As String = mDBElement.TVShow.OriginalTitle
                     Dim mPlot As String = mDBElement.TVShow.Plot
@@ -1787,7 +2207,7 @@ Namespace Kodi
                     Dim mVotes As String = If(Not String.IsNullOrEmpty(mDBElement.TVShow.Votes), mDBElement.TVShow.Votes, Nothing)
                     If Master.eSettings.GeneralDigitGrpSymbolVotes Then
                         If mDBElement.TVShow.VotesSpecified Then
-                            Dim vote As String = Double.Parse(mDBElement.TVShow.Votes, Globalization.CultureInfo.InvariantCulture).ToString("N0", Globalization.CultureInfo.CurrentCulture)
+                            Dim vote As String = Double.Parse(mDBElement.TVShow.Votes, CultureInfo.InvariantCulture).ToString("N0", CultureInfo.CurrentCulture)
                             If vote IsNot Nothing Then
                                 mVotes = vote
                             End If
@@ -1795,9 +2215,11 @@ Namespace Kodi
                     End If
 
                     'integer or 0
-                    Dim mRating As Double = If(mDBElement.TVShow.RatingSpecified, CType(Double.Parse(mDBElement.TVShow.Rating, Globalization.CultureInfo.InvariantCulture).ToString("N1", Globalization.CultureInfo.CurrentCulture), Double), 0)
-                    Dim mRuntime As Integer = If(mDBElement.TVShow.RuntimeSpecified, CType(mDBElement.TVShow.Runtime, Integer), 0)
-                    Dim mUserRating As Integer = mDBElement.TVShow.UserRating
+                    Dim mRating As Double? = If(mDBElement.TVShow.RatingSpecified, CType(Double.Parse(mDBElement.TVShow.Rating, CultureInfo.InvariantCulture).ToString("N1", CultureInfo.CurrentCulture), Double), New Double?)
+                    Dim mRuntime As Integer? = Nothing
+                    Dim iMinutes As Integer
+                    If mDBElement.TVShow.RuntimeSpecified AndAlso Integer.TryParse(mDBElement.TVShow.Runtime, iMinutes) Then mRuntime = iMinutes * 60 'API requires runtime in seconds
+                    Dim mUserRating As Integer? = If(mDBElement.TVShow.UserRating > 0, mDBElement.TVShow.UserRating, New Integer?)
 
                     'arrays
                     'Genres
@@ -1838,34 +2260,23 @@ Namespace Kodi
                         {"landscape", mLandscape},
                         {"poster", mPoster}
                     }
-                    'remove other artwork stored in Kodi's database
-                    For Each oldArtwork In KodiElement.art.Where(Function(f) Not mArtwork.ContainsKey(f.Key))
-                        mArtwork.Add(oldArtwork.Key, Nothing)
-                    Next
+                    'images that Ember does not know stay in Kodi
+                    mArtwork = GetArtworkChanges(mArtwork, KodiElement.art, GetNumberedFanart(mDBElement))
 
                     'UniquieIDs
-                    Dim mUniqueID As New Dictionary(Of String, String)
-                    For Each nUniqueID In mDBElement.TVShow.UniqueIDs.Items
-                        mUniqueID.Add(nUniqueID.Type, nUniqueID.Value)
-                    Next
-                    'remove other unique ID's stored in Kodi's database
-                    If KodiElement.uniqueid IsNot Nothing Then
-                        For Each oldUniqueID In KodiElement.uniqueid.Where(Function(f) Not mUniqueID.ContainsKey(f.Key))
-                            mUniqueID.Add(oldUniqueID.Key, Nothing)
-                        Next
-                    End If
+                    Dim mUniqueID = GetUniqueIDChanges(mDBElement.TVShow.UniqueIDs.Items.Select(Function(f) New KeyValuePair(Of String, String)(f.Type, f.Value)), KodiElement.uniqueid)
 
                     'Ratings
                     Dim mRatings As New Dictionary(Of String, Video.Rating)
                     For Each nRating In mDBElement.TVShow.Ratings.Items.Where(Function(f) f.ValueNormalizedSpezified)
-                        mRatings.Add(nRating.Type, New Video.Rating With {
+                        mRatings(nRating.Type) = New Video.Rating With {
                                      .[default] = nRating.IsDefault,
                                      .rating = nRating.ValueNormalized,
                                      .votes = nRating.Votes
-                                     })
+                                     }
                     Next
                     'remove other ratings stored in Kodi's database
-                    If KodiElement.ratings IsNot Nothing Then
+                    If mRatings.Count > 0 AndAlso KodiElement.ratings IsNot Nothing Then
                         For Each oldRating In KodiElement.ratings.Where(Function(f) Not mRatings.ContainsKey(f.Key))
                             mRatings.Add(oldRating.Key, Nothing)
                         Next
@@ -1876,7 +2287,6 @@ Namespace Kodi
                         art:=mArtwork,
                         episodeguide:=mEpisodeGuide,
                         genre:=mGenreList,
-                        imdbnumber:=mImdbnumber,
                         mpaa:=mMPAA,
                         originaltitle:=mOriginalTitle,
                         plot:=mPlot,
@@ -1903,6 +2313,7 @@ Namespace Kodi
 
                     If response.Contains("error") Then
                         logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_TVShow: {1}", _currenthost.Label, response))
+                        Fail(ReasonAnswer(response))
                         Return False
                     Else
                         'Remove old textures (cache)
@@ -1917,7 +2328,7 @@ Namespace Kodi
                         If mDBElement.EpisodesSpecified Then
                             For Each tEpisode As Database.DBElement In mDBElement.Episodes.Where(Function(f) f.FilenameSpecified)
                                 If tEpisode.TVShow Is Nothing Then Master.DB.Load_TVShowInfoIntoDBElement(tEpisode, mDBElement)
-                                Await Task.Run(Function() UpdateInfo_TVEpisode(tEpisode, blnSendHostNotification, GenericSubEvent, GenericMainEvent))
+                                If Not Await Task.Run(Function() UpdateInfo_TVEpisode(tEpisode, blnSendHostNotification, GenericSubEvent, GenericMainEvent)) Then Problems.Add(New KeyValuePair(Of String, String)(Describe(tEpisode), FailureReason))
                             Next
                         End If
 
@@ -1925,19 +2336,22 @@ Namespace Kodi
                         If mDBElement.SeasonsSpecified Then
                             For Each tSeason As Database.DBElement In mDBElement.Seasons
                                 If tSeason.TVShow Is Nothing Then Master.DB.Load_TVShowInfoIntoDBElement(tSeason, mDBElement)
-                                Await Task.Run(Function() UpdateInfo_TVSeason(tSeason, blnSendHostNotification, GenericSubEvent, GenericMainEvent))
+                                If Not Await Task.Run(Function() UpdateInfo_TVSeason(tSeason, blnSendHostNotification, GenericSubEvent, GenericMainEvent)) Then Problems.Add(New KeyValuePair(Of String, String)(Describe(tSeason), FailureReason))
                             Next
                         End If
 
                         logger.Trace(String.Format("[APIKodi] [{0}] UpdateInfo_TVShow: ""{1}"" | {2} on host", _currenthost.Label, mDBElement.TVShow.Title, If(bIsNew, "Added", "Updated")))
+                        RememberChange()
                         Return True
                     End If
                 Else
-                    logger.Error(String.Format("[APIKodi] [{0}] UpdateInfo_TVShow: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVShow.Title))
+                    logger.Warn(String.Format("[APIKodi] [{0}] UpdateInfo_TVShow: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVShow.Title))
+                    Fail(If(HasNoNumberedEpisodes(mDBElement.ShowPath), ReasonNoEpisodes(), ReasonNotFound()))
                     Return False
                 End If
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
+                Fail(ReasonAnswer(ex.GetBaseException.Message))
                 Return False
             End Try
         End Function
@@ -2068,6 +2482,11 @@ Namespace Kodi
             If String.IsNullOrEmpty(strRemotePath) Then
                 Return False
             End If
+            If Await IsScanRunning().ConfigureAwait(False) Then
+                logger.Info(String.Format("[APIKodi] [{0}] VideoLibrary_ScanPath: ""{1}"" | Not scanned, Kodi is scanning already", _currenthost.Label, strRemotePath))
+                IsBusy = True
+                Return Fail(ReasonBusy())
+            End If
             logger.Trace(String.Format("[APIKodi] [{0}] VideoLibrary_ScanPaths: ""{1}"" | Start scanning process...", _currenthost.Label, strRemotePath))
             Dim strResponse = Await _kodi.VideoLibrary.Scan(strRemotePath).ConfigureAwait(False)
             If strResponse.ToLower.Contains("error") Then
@@ -2109,6 +2528,8 @@ Namespace Kodi
         ''' <remarks>
         ''' </remarks>
         Public Async Function Remove_Movie(ByVal mDBElement As Database.DBElement, ByVal blnSendHostNotification As Boolean, ByVal GenericSubEvent As IProgress(Of GenericSubEventCallBackAsync), ByVal GenericMainEvent As IProgress(Of GenericEventCallBackAsync)) As Task(Of Boolean)
+            _failureReason = String.Empty
+            _isAbsent = False
             If _kodi Is Nothing Then
                 logger.Error("[APIKodi] [Remove_Movie]: No host initialized! Abort!")
                 Return False
@@ -2125,6 +2546,7 @@ Namespace Kodi
 
                     If response.Contains("error") Then
                         logger.Error(String.Format("[APIKodi] [{0}] [Remove_Movie]: {1}", _currenthost.Label, response))
+                        Fail(ReasonAnswer(response))
                         Return False
                     Else
                         'Send message to Kodi?
@@ -2134,13 +2556,18 @@ Namespace Kodi
                         logger.Trace(String.Format("[APIKodi] [{0}] [Remove_Movie]: ""{1}"" | {2} on host", _currenthost.Label, mDBElement.Movie.Title, "Removed"))
                         Return True
                     End If
+                ElseIf _isAbsent AndAlso String.IsNullOrEmpty(_failureReason) Then
+                    logger.Trace(String.Format("[APIKodi] [{0}] [Remove_Movie]: ""{1}"" | Not on host, nothing to remove", _currenthost.Label, mDBElement.Movie.Title))
+                    Return True
                 Else
-                    logger.Error(String.Format("[APIKodi] [{0}] [Remove_Movie]: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.Movie.Title))
+                    logger.Warn(String.Format("[APIKodi] [{0}] [Remove_Movie]: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.Movie.Title))
+                    Fail(Master.eLang.GetString(99999, "This is not in the library of Kodi."))
                     Return False
                 End If
 
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
+                Fail(ReasonAnswer(ex.GetBaseException.Message))
                 Return False
             End Try
         End Function
@@ -2153,6 +2580,8 @@ Namespace Kodi
         ''' <remarks>
         ''' </remarks>
         Public Async Function Remove_TVEpisode(ByVal mDBElement As Database.DBElement, ByVal blnSendHostNotification As Boolean, ByVal GenericSubEvent As IProgress(Of GenericSubEventCallBackAsync), ByVal GenericMainEvent As IProgress(Of GenericEventCallBackAsync)) As Task(Of Boolean)
+            _failureReason = String.Empty
+            _isAbsent = False
             If _kodi Is Nothing Then
                 logger.Error("[APIKodi] [Remove_TVEpisode]: No host initialized! Abort!")
                 Return False
@@ -2169,6 +2598,7 @@ Namespace Kodi
 
                     If response.Contains("error") Then
                         logger.Error(String.Format("[APIKodi] [{0}] [Remove_TVEpisode]: {1}", _currenthost.Label, response))
+                        Fail(ReasonAnswer(response))
                         Return False
                     Else
                         'Send message to Kodi?
@@ -2178,13 +2608,18 @@ Namespace Kodi
                         logger.Trace(String.Format("[APIKodi] [{0}] [Remove_TVEpisode]: ""{1}"" | {2} on host", _currenthost.Label, mDBElement.TVEpisode.Title, "Removed"))
                         Return True
                     End If
+                ElseIf _isAbsent AndAlso String.IsNullOrEmpty(_failureReason) Then
+                    logger.Trace(String.Format("[APIKodi] [{0}] [Remove_TVEpisode]: ""{1}"" | Not on host, nothing to remove", _currenthost.Label, mDBElement.TVEpisode.Title))
+                    Return True
                 Else
-                    logger.Error(String.Format("[APIKodi] [{0}] [Remove_TVEpisode]: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVEpisode.Title))
+                    logger.Warn(String.Format("[APIKodi] [{0}] [Remove_TVEpisode]: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVEpisode.Title))
+                    Fail(Master.eLang.GetString(99999, "This is not in the library of Kodi."))
                     Return False
                 End If
 
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
+                Fail(ReasonAnswer(ex.GetBaseException.Message))
                 Return False
             End Try
         End Function
@@ -2197,6 +2632,8 @@ Namespace Kodi
         ''' <remarks>
         ''' </remarks>
         Public Async Function Remove_TVShow(ByVal mDBElement As Database.DBElement, ByVal blnSendHostNotification As Boolean, ByVal GenericSubEvent As IProgress(Of GenericSubEventCallBackAsync), ByVal GenericMainEvent As IProgress(Of GenericEventCallBackAsync)) As Task(Of Boolean)
+            _failureReason = String.Empty
+            _isAbsent = False
             If _kodi Is Nothing Then
                 logger.Error("[APIKodi] [Remove_TVShow]: No host initialized! Abort!")
                 Return False
@@ -2213,6 +2650,7 @@ Namespace Kodi
 
                     If response.Contains("error") Then
                         logger.Error(String.Format("[APIKodi] [{0}] [Remove_TVShow]: {1}", _currenthost.Label, response))
+                        Fail(ReasonAnswer(response))
                         Return False
                     Else
                         'Remove old textures (cache)
@@ -2226,12 +2664,17 @@ Namespace Kodi
                         logger.Trace(String.Format("[APIKodi] [{0}] [Remove_TVShow]: ""{1}"" | {2} on host", _currenthost.Label, mDBElement.TVShow.Title, "Removed"))
                         Return True
                     End If
+                ElseIf _isAbsent AndAlso String.IsNullOrEmpty(_failureReason) Then
+                    logger.Trace(String.Format("[APIKodi] [{0}] [Remove_TVShow]: ""{1}"" | Not on host, nothing to remove", _currenthost.Label, mDBElement.TVShow.Title))
+                    Return True
                 Else
-                    logger.Error(String.Format("[APIKodi] [{0}] [Remove_TVShow]: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVShow.Title))
+                    logger.Warn(String.Format("[APIKodi] [{0}] [Remove_TVShow]: ""{1}"" | NOT found on host! Abort!", _currenthost.Label, mDBElement.TVShow.Title))
+                    Fail(Master.eLang.GetString(99999, "This is not in the library of Kodi."))
                     Return False
                 End If
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
+                Fail(ReasonAnswer(ex.GetBaseException.Message))
                 Return False
             End Try
         End Function
@@ -2307,6 +2750,59 @@ Namespace Kodi
             Catch ex As Exception
                 logger.Error(ex, New StackFrame().GetMethod().Name)
                 Return False
+            End Try
+        End Function
+
+        ''' <summary>
+        ''' Waits until Kodi has finished its scan, but not forever. After a scan that seemed endless the next waits are short until Kodi reports the end of it.
+        ''' </summary>
+        ''' <returns>False if Kodi still reported a running scan at the end of the time limit</returns>
+        Friend Async Function WaitForScan(ByVal limit As TimeSpan) As Task(Of Boolean)
+            Dim address = String.Format("{0}:{1}", _currenthost.Address, _currenthost.Port)
+            SyncLock _endlessScans
+                If _endlessScans.Contains(address) AndAlso limit > ScanWaitEndless Then limit = ScanWaitEndless
+            End SyncLock
+            Dim waited = Stopwatch.StartNew
+            Dim checkedAgain As Boolean = False
+            While Await IsScanningVideo().ConfigureAwait(False)
+                If Not checkedAgain AndAlso waited.Elapsed >= ScanWaitCrossCheck Then
+                    'a Kodi that does not draw its window, for example a minimized one, repeats an old answer. The other question is not affected, because it was not asked during the scan
+                    checkedAgain = True
+                    If Not Await IsScanningAnything().ConfigureAwait(False) Then limit = TimeSpan.Zero
+                End If
+                If waited.Elapsed >= limit Then
+                    SyncLock _endlessScans
+                        _endlessScans.Add(address)
+                    End SyncLock
+                    logger.Warn(String.Format("[APIKodi] [{0}] WaitForScan | Still scanning after {1:0} seconds, going on without waiting", _currenthost.Label, waited.Elapsed.TotalSeconds))
+                    Return False
+                End If
+                Await Task.Delay(1000).ConfigureAwait(False)
+            End While
+            SyncLock _endlessScans
+                _endlessScans.Remove(address)
+            End SyncLock
+            Return True
+        End Function
+
+        ''' <summary>
+        ''' Has to be asked before each scan: Kodi stops a running scan when it gets a request for another one, and does not say so
+        ''' </summary>
+        Friend Async Function IsScanRunning() As Task(Of Boolean)
+            'a Kodi that does not draw its window may repeat an old answer to one of the questions
+            Return Await IsScanningVideo().ConfigureAwait(False) AndAlso Await IsScanningAnything().ConfigureAwait(False)
+        End Function
+
+        ''' <summary>
+        ''' Asks Kodi if it is scanning its video or music library
+        ''' </summary>
+        Private Async Function IsScanningAnything() As Task(Of Boolean)
+            Try
+                Dim answer = Await _kodi.XBMC.GetInfoBooleans(New List(Of String)({"Library.IsScanning"})).ConfigureAwait(False)
+                Return answer Is Nothing OrElse answer.IsScanning
+            Catch ex As Exception
+                logger.Error(ex, New StackFrame().GetMethod().Name)
+                Return True
             End Try
         End Function
 
@@ -2664,9 +3160,7 @@ Namespace Kodi
         Public Sub Dispose() Implements IDisposable.Dispose
         End Sub
 
-#Disable Warning BC42356 ' This async method lacks 'Await' operators and so will run synchronously
         Public Async Function ConnectAsync(hostName As String, port As Integer) As Task Implements ISocket.ConnectAsync
-#Enable Warning BC42356 ' This async method lacks 'Await' operators and so will run synchronously
             _socket = New Net.Sockets.Socket(Net.Sockets.AddressFamily.InterNetwork, Net.Sockets.SocketType.Stream, Net.Sockets.ProtocolType.Tcp)
             _socket.Connect(hostName, port)
         End Function

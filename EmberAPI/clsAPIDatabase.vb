@@ -112,7 +112,7 @@ Public Class Database
             End Using
         ElseIf isActor Then
             Using SQLcommand_update_actors As SQLiteCommand = _myvideosDBConn.CreateCommand()
-                SQLcommand_update_actors.CommandText = String.Format("UPDATE actors SET strThumb=?, strIMDB=?, strTMDB=? WHERE idActor={0}", ID)
+                SQLcommand_update_actors.CommandText = String.Format("UPDATE actors SET strThumb=?, strIMDB=COALESCE(NULLIF(?,''),strIMDB), strTMDB=COALESCE(NULLIF(?,''),strTMDB) WHERE idActor={0}", ID)
                 Dim par_update_actors_strThumb As SQLiteParameter = SQLcommand_update_actors.Parameters.Add("par_actors_strThumb", DbType.String, 0, "strThumb")
                 Dim par_update_actors_strIMDB As SQLiteParameter = SQLcommand_update_actors.Parameters.Add("par_actors_strIMDB", DbType.String, 0, "strIMDB")
                 Dim par_update_actors_strTMDB As SQLiteParameter = SQLcommand_update_actors.Parameters.Add("par_actors_strTMDB", DbType.String, 0, "strTMDB")
@@ -154,7 +154,7 @@ Public Class Database
     Private Function Add_Country(ByVal strCountry As String) As Long
         If String.IsNullOrEmpty(strCountry) Then Return -1
         Dim ID As Long = Add_ToTable("country", "idCountry", "strCountry", strCountry)
-        LoadAll_Countries()
+        If Not APIXML.CountryMapping.Mappings.Any(Function(f) f.Input = strCountry) Then LoadAll_Countries()
         Return ID
     End Function
 
@@ -185,7 +185,7 @@ Public Class Database
     Private Function Add_Genre(ByVal strGenre As String) As Long
         If String.IsNullOrEmpty(strGenre) Then Return -1
         Dim ID As Long = Add_ToTable("genre", "idGenre", "strGenre", strGenre)
-        LoadAll_Genres()
+        If Not APIXML.GenreMapping.Mappings.Any(Function(f) f.SearchString = strGenre) Then LoadAll_Genres()
         Return ID
     End Function
 
@@ -319,7 +319,7 @@ Public Class Database
     Private Function Add_Studio(ByVal strStudio As String) As Long
         If String.IsNullOrEmpty(strStudio) Then Return -1
         Dim ID As Long = Add_ToTable("studio", "idStudio", "strStudio", strStudio)
-        LoadAll_Studios()
+        If Not APIXML.StudioMapping.Mappings.Any(Function(f) f.Input = strStudio) Then LoadAll_Studios()
         Return ID
     End Function
 
@@ -467,16 +467,13 @@ Public Class Database
 
         Dim SQLtransaction As SQLiteTransaction = Nothing
         If Not bBatchmode Then SQLtransaction = _myvideosDBConn.BeginTransaction()
-        Using SQLPCommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
-
+        Try
             'first step: remove all existing episode informations for this file and set it to "Missing"
             Delete_TVEpisode(_episode.Filename, False, True)
 
             'second step: create new episode DBElements and save it to database
             For Each tEpisode As MediaContainers.EpisodeDetails In ListOfEpisodes
-                Dim newEpisode As New DBElement(Enums.ContentType.TVEpisode)
-                newEpisode = New DBElement(Enums.ContentType.TVEpisode)
-                newEpisode = CType(_episode.CloneDeep, DBElement)
+                Dim newEpisode = CType(_episode.CloneDeep, DBElement)
                 newEpisode.FilenameID = -1
                 newEpisode.ID = -1
                 newEpisode.TVEpisode = tEpisode
@@ -493,8 +490,11 @@ Public Class Database
             For Each tEpisode As DBElement In newEpisodesList
                 Save_TVEpisode(tEpisode, True, False, False, False, True, True)
             Next
-        End Using
-        If Not bBatchmode Then SQLtransaction.Commit()
+            If SQLtransaction IsNot Nothing Then SQLtransaction.Commit()
+        Finally
+            'the previous episode comes back if anything has failed
+            If SQLtransaction IsNot Nothing Then SQLtransaction.Dispose()
+        End Try
     End Sub
     ''' <summary>
     ''' Iterates db entries to check if the paths to the movie or TV files are valid. 
@@ -503,8 +503,11 @@ Public Class Database
     ''' <param name="CleanMovies">If <c>True</c>, process the movie files</param>
     ''' <param name="CleanTVShows">If <c>True</c>, process the TV files</param>
     ''' <param name="SourceID">Optional. If provided, only process entries from that source.</param>
+    ''' <returns>Source folders that could not be reached. Nothing that belongs to them has been removed.</returns>
     ''' <remarks></remarks>
-    Public Sub Clean(ByVal CleanMovies As Boolean, ByVal CleanMovieSets As Boolean, ByVal CleanTVShows As Boolean, Optional ByVal SourceID As Long = -1)
+    Public Function Clean(ByVal CleanMovies As Boolean, ByVal CleanMovieSets As Boolean, ByVal CleanTVShows As Boolean, Optional ByVal SourceID As Long = -1) As List(Of String)
+        Dim unavailable As New SourceAvailability
+        Dim excludedDirs As List(Of String) = GetAll_ExcludedDirectories()
         Dim fInfo As FileInfo
         Dim tPath As String = String.Empty
         Dim sPath As String = String.Empty
@@ -542,8 +545,12 @@ Public Class Database
                     End If
                     Using SQLReader As SQLiteDataReader = SQLcommand.ExecuteReader()
                         While SQLReader.Read
-                            If Not File.Exists(SQLReader("MoviePath").ToString) OrElse Not Master.eSettings.FileSystemValidExts.Contains(Path.GetExtension(SQLReader("MoviePath").ToString).ToLower) OrElse
-                                Master.DB.GetAll_ExcludedDirectories.Exists(Function(s) SQLReader("MoviePath").ToString.ToLower.StartsWith(s.ToLower)) Then
+                            Dim source = SourceList.FirstOrDefault(Function(s) s.ID = Convert.ToInt64(SQLReader("idSource")))
+                            Dim isMissing = unavailable.IsMissing(SQLReader("MoviePath").ToString, If(source Is Nothing, String.Empty, source.Path))
+                            If Not isMissing.HasValue Then Continue While
+                            If isMissing.Value OrElse Not Master.eSettings.FileSystemValidExts.Contains(Path.GetExtension(SQLReader("MoviePath").ToString).ToLower) OrElse
+                                FileUtils.Common.IsInNasFolder(SQLReader("MoviePath").ToString, If(source Is Nothing, String.Empty, source.Path)) OrElse
+                                excludedDirs.Exists(Function(s) IsInDirectory(SQLReader("MoviePath").ToString, s)) Then
                                 MoviePaths.Remove(SQLReader("MoviePath").ToString)
                                 Master.DB.Delete_Movie(Convert.ToInt64(SQLReader("idMovie")), True)
                             ElseIf Master.eSettings.MovieSkipLessThan > 0 Then
@@ -599,15 +606,18 @@ Public Class Database
                 logger.Info("Cleaning tv shows started")
                 Using SQLcommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
                     If SourceID = -1 Then
-                        SQLcommand.CommandText = "SELECT files.strFilename, episode.idEpisode FROM files INNER JOIN episode ON (files.idFile = episode.idFile) ORDER BY files.strFilename;"
+                        SQLcommand.CommandText = "SELECT files.strFilename, episode.idEpisode, (SELECT strPath FROM tvshowsource WHERE tvshowsource.idSource = episode.idSource) AS sourcePath FROM files INNER JOIN episode ON (files.idFile = episode.idFile) ORDER BY files.strFilename;"
                     Else
-                        SQLcommand.CommandText = String.Format("SELECT files.strFilename, episode.idEpisode FROM files INNER JOIN episode ON (files.idFile = episode.idFile) WHERE episode.idSource = {0} ORDER BY files.strFilename;", SourceID)
+                        SQLcommand.CommandText = String.Format("SELECT files.strFilename, episode.idEpisode, (SELECT strPath FROM tvshowsource WHERE tvshowsource.idSource = episode.idSource) AS sourcePath FROM files INNER JOIN episode ON (files.idFile = episode.idFile) WHERE episode.idSource = {0} ORDER BY files.strFilename;", SourceID)
                     End If
 
                     Using SQLReader As SQLiteDataReader = SQLcommand.ExecuteReader()
                         While SQLReader.Read
-                            If Not File.Exists(SQLReader("strFilename").ToString) OrElse Not Master.eSettings.FileSystemValidExts.Contains(Path.GetExtension(SQLReader("strFilename").ToString).ToLower) OrElse
-                                Master.DB.GetAll_ExcludedDirectories.Exists(Function(s) SQLReader("strFilename").ToString.ToLower.StartsWith(s.ToLower)) Then
+                            Dim isMissing = unavailable.IsMissing(SQLReader("strFilename").ToString, SQLReader("sourcePath").ToString)
+                            If Not isMissing.HasValue Then Continue While
+                            If isMissing.Value OrElse Not Master.eSettings.FileSystemValidExts.Contains(Path.GetExtension(SQLReader("strFilename").ToString).ToLower) OrElse
+                                FileUtils.Common.IsInNasFolder(SQLReader("strFilename").ToString, SQLReader("sourcePath").ToString) OrElse
+                                excludedDirs.Exists(Function(s) IsInDirectory(SQLReader("strFilename").ToString, s)) Then
                                 Master.DB.Delete_TVEpisode(Convert.ToInt64(SQLReader("idEpisode")), False, False, True)
                             End If
                         End While
@@ -660,6 +670,9 @@ Public Class Database
                 logger.Info("Cleaning countrylinkmovie table")
                 SQLcommand.CommandText = "DELETE FROM countrylinkmovie WHERE idMovie NOT IN (SELECT idMovie FROM movie);"
                 SQLcommand.ExecuteNonQuery()
+                logger.Info("Cleaning countrylinktvshow table")
+                SQLcommand.CommandText = "DELETE FROM countrylinktvshow WHERE NOT EXISTS (SELECT 1 FROM tvshow WHERE tvshow.idShow = countrylinktvshow.idShow)"
+                SQLcommand.ExecuteNonQuery()
                 logger.Info("Cleaning directorlinkepisode table")
                 SQLcommand.CommandText = "DELETE FROM directorlinkepisode WHERE idEpisode NOT IN (SELECT idEpisode FROM episode);"
                 SQLcommand.ExecuteNonQuery()
@@ -710,7 +723,9 @@ Public Class Database
                                                          "AND NOT EXISTS (SELECT 1 FROM creatorlinktvshow WHERE creatorlinktvshow.idActor = actors.idActor)")
                 SQLcommand.ExecuteNonQuery()
                 logger.Info("Cleaning country table")
-                SQLcommand.CommandText = "DELETE FROM country WHERE NOT EXISTS (SELECT 1 FROM countrylinkmovie WHERE countrylinkmovie.idCountry = country.idCountry)"
+                SQLcommand.CommandText = String.Concat("DELETE FROM country ",
+                                                       "WHERE NOT EXISTS (SELECT 1 FROM countrylinkmovie WHERE countrylinkmovie.idCountry = country.idCountry) ",
+                                                         "AND NOT EXISTS (SELECT 1 FROM countrylinktvshow WHERE countrylinktvshow.idCountry = country.idCountry)")
                 SQLcommand.ExecuteNonQuery()
                 logger.Info("Cleaning genre table")
                 SQLcommand.CommandText = String.Concat("DELETE FROM genre ",
@@ -737,7 +752,42 @@ Public Class Database
             SQLcommand.ExecuteNonQuery()
             logger.Info("Rebulding videodatabase done")
         End Using
-    End Sub
+        Return unavailable.Paths
+    End Function
+
+    Private Shared Function IsInDirectory(ByVal filePath As String, ByVal directoryPath As String) As Boolean
+        Return filePath.StartsWith(String.Concat(directoryPath.TrimEnd(Path.DirectorySeparatorChar), Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+    End Function
+
+    ''' <summary>
+    ''' Windows reports files on a disconnected share or drive as not existing. A file only counts as missing if its
+    ''' source folder can be read and is not empty (an empty folder may be the mount point of an offline drive).
+    ''' </summary>
+    Private Class SourceAvailability
+
+        Public ReadOnly Property Paths As New List(Of String)
+
+        ''' <returns>Nothing if the source folder is not available</returns>
+        Public Function IsMissing(ByVal filePath As String, ByVal sourcePath As String) As Boolean?
+            If Paths.Contains(sourcePath) Then Return Nothing
+            If File.Exists(filePath) Then Return False
+            'the source has been removed from the settings
+            If String.IsNullOrEmpty(sourcePath) Then Return True
+            If IsAvailable(sourcePath) Then Return Not File.Exists(filePath)
+            logger.Warn(String.Format("[Database] [Clean] Source ""{0}"" is not available, none of its entries are removed", sourcePath))
+            Paths.Add(sourcePath)
+            Return Nothing
+        End Function
+
+        Private Shared Function IsAvailable(ByVal sourcePath As String) As Boolean
+            Try
+                Return Directory.EnumerateFileSystemEntries(sourcePath).Any()
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                Return False
+            End Try
+        End Function
+
+    End Class
 
     Public Function Cleanup_Certifications() As Integer
         logger.Info("[Database] [Cleanup_Certifications] Started")
@@ -1202,6 +1252,13 @@ Public Class Database
         If _myvideosDBConn IsNot Nothing AndAlso _myvideosDBConn.State = ConnectionState.Open Then
             Create_LookupIndex("ix_actors_name", "actors(strActor COLLATE NOCASE)")
             Create_LookupIndex("ix_episode_missing", "episode(idShow, Season, Episode) WHERE idFile = -1")
+            Create_LookupIndex("ix_episode_show", "episode(idShow)")
+            Create_LookupIndex("ix_episode_file", "episode(idFile)")
+            Try
+                RepairEpisodeTrigger()
+            Catch ex As SQLiteException
+                logger.Error(ex, "[Database] The rule for videos with several episodes could not be repaired")
+            End Try
         End If
         Return isNew
     End Function
@@ -1217,6 +1274,40 @@ Public Class Database
         Catch ex As SQLiteException
             logger.Warn(ex, String.Format("[Database] Index ""{0}"" could not be created, saving will be slower", name))
         End Try
+    End Sub
+
+    ''' <summary>
+    ''' Removing one episode also removed the file entry that other episodes in the same video still need.
+    ''' Found and first fixed by Viper_1st (Ember 2027). Only the known original trigger is replaced.
+    ''' </summary>
+    Private Sub RepairEpisodeTrigger()
+        Const original As String = "CREATE TRIGGER delete_episode AFTER DELETE ON episode BEGIN " &
+            "DELETE FROM actorlinkepisode WHERE idEpisode=old.idEpisode; " &
+            "DELETE FROM art WHERE media_id=old.idEpisode AND media_type='episode'; " &
+            "DELETE FROM directorlinkepisode WHERE idEpisode=old.idEpisode; " &
+            "DELETE FROM files WHERE idFile=old.idFile; " &
+            "DELETE FROM rating WHERE media_id=old.idEpisode AND media_type='episode'; " &
+            "DELETE FROM gueststarlinkepisode WHERE idEpisode=old.idEpisode; " &
+            "DELETE FROM uniqueid WHERE media_id=old.idEpisode AND media_type='episode'; " &
+            "DELETE FROM writerlinkepisode WHERE idEpisode=old.idEpisode; " &
+            "DELETE FROM TVVStreams WHERE TVEpID=old.idEpisode; " &
+            "DELETE FROM TVAStreams WHERE TVEpID=old.idEpisode; " &
+            "DELETE FROM TVSubs WHERE TVEpID=old.idEpisode; END"
+        Const removeFile As String = "DELETE FROM files WHERE idFile=old.idFile"
+
+        Using transaction As SQLiteTransaction = _myvideosDBConn.BeginTransaction()
+            Using command As SQLiteCommand = _myvideosDBConn.CreateCommand()
+                command.CommandText = "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='delete_episode';"
+                Dim current = TryCast(command.ExecuteScalar(), String)
+                If current Is Nothing OrElse Not Regex.Replace(current.Trim, "\s+", " ") = original Then Return
+                command.CommandText = "DROP TRIGGER delete_episode;"
+                command.ExecuteNonQuery()
+                command.CommandText = original.Replace(removeFile, String.Concat(removeFile, " AND NOT EXISTS (SELECT 1 FROM episode WHERE idFile=old.idFile)"))
+                command.ExecuteNonQuery()
+            End Using
+            transaction.Commit()
+        End Using
+        logger.Info("[Database] The rule for videos with several episodes has been repaired")
     End Sub
 
     Private Function Convert_ContentTypeToMediaType(contentType As Enums.ContentType) As String
@@ -1544,24 +1635,23 @@ Public Class Database
     End Function
 
     Public Function Delete_TVEpisode(ByVal strPath As String, ByVal Force As Boolean, ByVal BatchMode As Boolean) As Boolean
-        Dim SQLtransaction As SQLiteTransaction = Nothing
-        If Not BatchMode Then SQLtransaction = _myvideosDBConn.BeginTransaction()
-        Using SQLPCommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
-            SQLPCommand.CommandText = String.Concat("SELECT idFile FROM files WHERE strFilename = """, strPath, """;")
-            Using SQLPReader As SQLiteDataReader = SQLPCommand.ExecuteReader
-                While SQLPReader.Read
-                    Using SQLCommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
-                        SQLCommand.CommandText = String.Concat("SELECT idEpisode FROM episode WHERE idFile = ", SQLPReader("idFile"), ";")
-                        Using SQLReader As SQLiteDataReader = SQLCommand.ExecuteReader
-                            While SQLReader.Read
-                                Delete_TVEpisode(CInt(SQLReader("idEpisode")), Force, False, BatchMode)
-                            End While
-                        End Using
-                    End Using
-                End While
+        Using SQLtransaction As SQLiteTransaction = If(BatchMode, Nothing, _myvideosDBConn.BeginTransaction())
+            'all episodes of the video are read first, removing them changes the tables
+            Dim episodeIds As New List(Of Long)
+            Using SQLCommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
+                SQLCommand.CommandText = "SELECT episode.idEpisode FROM episode INNER JOIN files ON files.idFile = episode.idFile WHERE files.strFilename = @path;"
+                SQLCommand.Parameters.AddWithValue("@path", strPath)
+                Using SQLReader As SQLiteDataReader = SQLCommand.ExecuteReader
+                    While SQLReader.Read
+                        episodeIds.Add(Convert.ToInt64(SQLReader("idEpisode")))
+                    End While
+                End Using
             End Using
+            For Each episodeId In episodeIds
+                Delete_TVEpisode(episodeId, Force, False, True)
+            Next
+            If SQLtransaction IsNot Nothing Then SQLtransaction.Commit()
         End Using
-        If Not BatchMode Then SQLtransaction.Commit()
 
         Return True
     End Function
@@ -1782,14 +1872,21 @@ Public Class Database
 
     Public Function GetAll_MovieSetDetails() As List(Of MediaContainers.SetDetails)
         Dim nList As New List(Of MediaContainers.SetDetails)
-        For Each nSet In LoadAll_Moviesets()
-            nList.Add(New MediaContainers.SetDetails With {
-                      .ID = nSet.ID,
-                      .Plot = nSet.MovieSet.Plot,
-                      .Title = nSet.MovieSet.Title,
-                      .UniqueIDs = New MediaContainers.UniqueidContainer(Enums.ContentType.MovieSet) With {.TMDbId = nSet.MovieSet.UniqueIDs.TMDbId}
-                      })
-        Next
+        'a list of sets needs none of their movies, artwork or paths
+        Using sqlCommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
+            sqlCommand.CommandText = "SELECT idSet, Plot, Title FROM sets ORDER BY Title;"
+            Using sqlReader As SQLiteDataReader = sqlCommand.ExecuteReader()
+                While sqlReader.Read()
+                    Dim idSet As Long = Convert.ToInt64(sqlReader("idSet"))
+                    nList.Add(New MediaContainers.SetDetails With {
+                              .ID = idSet,
+                              .Plot = sqlReader("Plot").ToString,
+                              .Title = sqlReader("Title").ToString,
+                              .UniqueIDs = New MediaContainers.UniqueidContainer(Enums.ContentType.MovieSet) With {.TMDbId = Get_UniqueIDsForItem(idSet, Enums.ContentType.MovieSet).TMDbId}
+                              })
+                End While
+            End Using
+        End Using
         Return nList
     End Function
 
@@ -1950,6 +2047,23 @@ Public Class Database
         Return String.Empty
     End Function
 
+    Friend Function Get_MediaFilePath(ByVal dbElement As DBElement, ByVal type As Enums.ModifierType) As String
+        If Not dbElement.IDSpecified Then Return String.Empty
+        Dim column As String = "TrailerPath"
+        Select Case type
+            Case Enums.ModifierType.MainTheme : column = "ThemePath"
+            Case Enums.ModifierType.MainExtrafanarts : column = "EFanartsPath"
+            Case Enums.ModifierType.MainExtrathumbs : column = "EThumbsPath"
+        End Select
+        Using sqlCommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
+            sqlCommand.CommandText = If(dbElement.ContentType = Enums.ContentType.Movie,
+                String.Format("SELECT {0} FROM movie WHERE idMovie=?;", column),
+                String.Format("SELECT {0} FROM tvshow WHERE idShow=?;", column))
+            sqlCommand.Parameters.AddWithValue("id", dbElement.ID)
+            Return Convert.ToString(sqlCommand.ExecuteScalar())
+        End Using
+    End Function
+
     Public Function Get_EpisodeSorting_TVShow(ByVal ShowID As Long) As Enums.EpisodeSorting
         Dim sEpisodeSorting As Enums.EpisodeSorting = Enums.EpisodeSorting.Episode
         Using SQLcommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
@@ -2082,24 +2196,23 @@ Public Class Database
         Return nResult
     End Function
 
-    Public Sub LoadAll_Certifications()
-        For Each aElement As String In GetAll_Certifications()
-            Dim nMapping As SimpleMapping = APIXML.CertificationMapping.Mappings.FirstOrDefault(Function(f) f.Input = aElement)
-            If nMapping Is Nothing Then
-                'add a new mapping if aElement is not in the MappingTable
-                APIXML.CertificationMapping.Mappings.Add(New SimpleMapping With {.Input = aElement, .MappedTo = aElement})
-            End If
+    ''' <summary>
+    ''' Adds a mapping for every value that has none. This runs for every studio and country of an item that is saved,
+    ''' so the known values are looked up in a set instead of searching a list of thousands for each value.
+    ''' </summary>
+    Private Shared Sub AddMissingMappings(ByVal mappings As List(Of SimpleMapping), ByVal values As IEnumerable(Of String))
+        Dim known As New HashSet(Of String)(mappings.Select(Function(f) If(f.Input, String.Empty)))
+        For Each value In values
+            If known.Add(value) Then mappings.Add(New SimpleMapping With {.Input = value, .MappedTo = value})
         Next
     End Sub
 
+    Public Sub LoadAll_Certifications()
+        AddMissingMappings(APIXML.CertificationMapping.Mappings, GetAll_Certifications())
+    End Sub
+
     Public Sub LoadAll_Countries()
-        For Each aElement As String In GetAll_Countries()
-            Dim nMapping As SimpleMapping = APIXML.CountryMapping.Mappings.FirstOrDefault(Function(f) f.Input = aElement)
-            If nMapping Is Nothing Then
-                'add a new mapping if aElement is not in the MappingTable
-                APIXML.CountryMapping.Mappings.Add(New SimpleMapping With {.Input = aElement, .MappedTo = aElement})
-            End If
-        Next
+        AddMissingMappings(APIXML.CountryMapping.Mappings, GetAll_Countries())
     End Sub
 
     Public Sub LoadAll_Genres()
@@ -2114,9 +2227,9 @@ Public Class Database
             End Using
         End Using
 
+        Dim known As New HashSet(Of String)(APIXML.GenreMapping.Mappings.Select(Function(f) If(f.SearchString, String.Empty)))
         For Each aGenre As String In nList
-            Dim gMapping As GenreMapping = APIXML.GenreMapping.Mappings.FirstOrDefault(Function(f) f.SearchString = aGenre)
-            If gMapping Is Nothing Then
+            If known.Add(aGenre) Then
                 'check if the tGenre is already existing in Gernes list
                 Dim gProperty As GenreProperty = APIXML.GenreMapping.Genres.FirstOrDefault(Function(f) f.Name = aGenre)
                 If gProperty Is Nothing Then
@@ -2214,23 +2327,11 @@ Public Class Database
     End Function
 
     Public Sub LoadAll_Status()
-        For Each aElement As String In GetAll_Status()
-            Dim nMapping As SimpleMapping = APIXML.StatusMapping.Mappings.FirstOrDefault(Function(f) f.Input = aElement)
-            If nMapping Is Nothing Then
-                'add a new mapping if aElement is not in the MappingTable
-                APIXML.StatusMapping.Mappings.Add(New SimpleMapping With {.Input = aElement, .MappedTo = aElement})
-            End If
-        Next
+        AddMissingMappings(APIXML.StatusMapping.Mappings, GetAll_Status())
     End Sub
 
     Public Sub LoadAll_Studios()
-        For Each aElement As String In GetAll_Studios()
-            Dim nMapping As SimpleMapping = APIXML.StudioMapping.Mappings.FirstOrDefault(Function(f) f.Input = aElement)
-            If nMapping Is Nothing Then
-                'add a new mapping if aElement is not in the MappingTable
-                APIXML.StudioMapping.Mappings.Add(New SimpleMapping With {.Input = aElement, .MappedTo = aElement})
-            End If
-        Next
+        AddMissingMappings(APIXML.StudioMapping.Mappings, GetAll_Studios())
     End Sub
 
     Public Function LoadAll_TVEpisodes(ByVal ShowID As Long, ByVal withShow As Boolean, Optional ByVal OnlySeason As Integer = -1, Optional ByVal withMissingEpisodes As Boolean = False) As List(Of DBElement)
@@ -2397,7 +2498,7 @@ Public Class Database
 
         'Actors
         Using SQLcommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
-            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, C.url FROM actorlinkmovie AS A ",
+            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, B.strIMDB, B.strTMDB, C.url FROM actorlinkmovie AS A ",
                         "INNER JOIN actors AS B ON (A.idActor = B.idActor) ",
                         "LEFT OUTER JOIN art AS C ON (B.idActor = C.media_id AND C.media_type = 'actor' AND C.type = 'thumb') ",
                         "WHERE A.idMovie = ", _movieDB.ID, " ",
@@ -2410,7 +2511,9 @@ Public Class Database
                         .Name = SQLreader("strActor").ToString,
                         .Role = SQLreader("strRole").ToString,
                         .LocalFilePath = SQLreader("url").ToString,
-                        .URLOriginal = SQLreader("strThumb").ToString
+                        .URLOriginal = SQLreader("strThumb").ToString,
+                        .IMDB = SQLreader("strIMDB").ToString,
+                        .TMDB = SQLreader("strTMDB").ToString
                     }
                     _movieDB.Movie.Actors.Add(person)
                 End While
@@ -3139,7 +3242,7 @@ Public Class Database
 
         'Actors
         Using SQLcommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
-            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, C.url FROM actorlinktvshow AS A ",
+            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, B.strIMDB, B.strTMDB, C.url FROM actorlinktvshow AS A ",
                                                    "INNER JOIN actors AS B ON (A.idActor = B.idActor) ",
                                                    "LEFT OUTER JOIN art AS C ON (B.idActor = C.media_id AND C.media_type = 'actor' AND C.type = 'thumb') ",
                                                    "WHERE A.idShow = ", _TVDB.ID, " ",
@@ -3152,7 +3255,9 @@ Public Class Database
                         .Name = SQLreader("strActor").ToString,
                         .Role = SQLreader("strRole").ToString,
                         .LocalFilePath = SQLreader("url").ToString,
-                        .URLOriginal = SQLreader("strThumb").ToString
+                        .URLOriginal = SQLreader("strThumb").ToString,
+                        .IMDB = SQLreader("strIMDB").ToString,
+                        .TMDB = SQLreader("strTMDB").ToString
                     }
                     _TVDB.TVShow.Actors.Add(actor)
                 End While
@@ -3911,11 +4016,23 @@ Public Class Database
     ''' <param name="batchMode">Is the function already part of a transaction?</param>
     ''' <param name="toDisk">Create NFO and Images</param>
     ''' <returns>Database.DBElement object</returns>
-    Public Function Save_MovieSet(ByVal dbElement As DBElement, ByVal batchMode As Boolean, ByVal toNFO As Boolean, ByVal toDisk As Boolean, ByVal doSync As Boolean) As DBElement
+    ''' <param name="progress">Reports the number of saved movies and the number of movies in the set</param>
+    Public Function Save_MovieSet(ByVal dbElement As DBElement, ByVal batchMode As Boolean, ByVal toNFO As Boolean, ByVal toDisk As Boolean, ByVal doSync As Boolean,
+                                  Optional ByVal progress As Action(Of Integer, Integer) = Nothing) As DBElement
         If dbElement.MovieSet Is Nothing Then Return dbElement
 
-        Dim sqlTransaction As SQLiteTransaction = Nothing
-        If Not batchMode Then sqlTransaction = _myvideosDBConn.BeginTransaction()
+        'a failed save is rolled back, otherwise everything saved later would be lost with it
+        Using sqlTransaction As SQLiteTransaction = If(batchMode, Nothing, _myvideosDBConn.BeginTransaction())
+            Save_MovieSet_Content(dbElement, toNFO, toDisk, progress)
+            If sqlTransaction IsNot Nothing Then sqlTransaction.Commit()
+        End Using
+
+        If doSync Then ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.Sync_MovieSet, Nothing, Nothing, False, dbElement)
+
+        Return dbElement
+    End Function
+
+    Private Sub Save_MovieSet_Content(ByVal dbElement As DBElement, ByVal toNFO As Boolean, ByVal toDisk As Boolean, ByVal progress As Action(Of Integer, Integer))
         Using sqlCommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
             sqlCommand.CommandText = "INSERT OR REPLACE INTO sets ("
             If dbElement.IDSpecified Then
@@ -3987,7 +4104,7 @@ Public Class Database
                         dbElement.ID = Convert.ToInt64(rdrMovieSet(0))
                     Else
                         logger.Error("Something very wrong here: Save_MovieSet", dbElement.ToString)
-                        Return dbElement
+                        Return
                     End If
                 End Using
             Else
@@ -4013,6 +4130,8 @@ Public Class Database
         Set_UniqueIDsForItem(dbElement.ID, dbElement.ContentType, dbElement.MovieSet.UniqueIDs)
 
         'save set informations to movies
+        Dim completed As Integer = 0
+        progress?.Invoke(completed, dbElement.MoviesInSet.Count)
         For Each tMovie In dbElement.MoviesInSet
             tMovie.DBMovie.Movie.AddSet(New MediaContainers.SetDetails With {
                                         .ID = dbElement.ID,
@@ -4025,6 +4144,8 @@ Public Class Database
             ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.AfterEdit_Movie, Nothing, Nothing, False, tMovie.DBMovie)
             Save_Movie(tMovie.DBMovie, True, True, False, True, False)
             RaiseEvent GenericEvent(Enums.ModuleEventType.AfterEdit_Movie, New List(Of Object)(New Object() {tMovie.DBMovie.ID}))
+            completed += 1
+            progress?.Invoke(completed, dbElement.MoviesInSet.Count)
         Next
 
         'remove set-information from movies which are no longer assigned to this set
@@ -4047,12 +4168,7 @@ Public Class Database
             End Using
         End Using
 
-        If Not batchMode Then sqlTransaction.Commit()
-
-        ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.Sync_MovieSet, Nothing, Nothing, False, dbElement)
-
-        Return dbElement
-    End Function
+    End Sub
 
     ''' <summary>
     ''' Saves all information from a Database.DBElement object to the database
@@ -4685,7 +4801,7 @@ Public Class Database
             Dim par_strPlot As SQLiteParameter = sqlCommand.Parameters.Add("par_strPlot", DbType.String, 0, "strPlot")
 
             'First let's save all images
-            If toDisk Then dbElement.ImagesContainer.SaveAllImages(dbElement, False)
+            If toDisk Then dbElement.ImagesContainer.SaveAllImages(dbElement, False, lngID)
 
             par_idShow.Value = dbElement.ShowID
             par_Season.Value = dbElement.TVSeason.Season
@@ -4991,9 +5107,11 @@ Public Class Database
         progress?.Invoke(iStepsDone, iSteps)
 
         'save season informations
+        'the sync of the show at the end contains its seasons and episodes
+        Dim syncParts = Not dbElement.NfoPathSpecified
         If dbElement.SeasonsSpecified Then
             For Each nSeason As DBElement In dbElement.Seasons
-                Save_TVSeason(nSeason, True, True, True)
+                Save_TVSeason(nSeason, True, True, syncParts)
                 iStepsDone += 1
                 progress?.Invoke(iStepsDone, iSteps)
             Next
@@ -5003,7 +5121,7 @@ Public Class Database
         'save episode informations
         If withEpisodes AndAlso dbElement.EpisodesSpecified Then
             For Each nEpisode As DBElement In dbElement.Episodes
-                If Not IsUnchangedMissingEpisode(nEpisode) Then Save_TVEpisode(nEpisode, True, True, True, False, True)
+                If Not IsUnchangedMissingEpisode(nEpisode) Then Save_TVEpisode(nEpisode, True, True, True, False, syncParts)
                 iStepsDone += 1
                 progress?.Invoke(iStepsDone, iSteps)
             Next

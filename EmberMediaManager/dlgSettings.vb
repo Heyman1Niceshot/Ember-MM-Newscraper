@@ -34,6 +34,10 @@ Public Class dlgSettings
 
     Private currPanel As New Panel
     Private currText As String = String.Empty
+    ''' <summary>
+    ''' Name of the settings panel to open first
+    ''' </summary>
+    Friend Property InitialPanel As String = String.Empty
     Private dHelp As New Dictionary(Of String, String)
     Private didApply As Boolean = False
     Private MovieMeta As New List(Of Settings.MetadataPerType)
@@ -881,7 +885,7 @@ Public Class dlgSettings
             Using dMovieSource As New dlgSourceMovie
                 If dMovieSource.ShowDialog(Convert.ToInt32(lvMovieSources.SelectedItems(0).Text)) = DialogResult.OK Then
                     RefreshMovieSources()
-                    sResult.NeedsReload_Movie = True 'TODO: Check if we have to use Reload or DBUpdate
+                    If dMovieSource.NeedsReload Then sResult.NeedsReload_Movie = True
                     SetApplyButton(True)
                 End If
             End Using
@@ -913,7 +917,7 @@ Public Class dlgSettings
             Using dTVSource As New dlgSourceTVShow
                 If dTVSource.ShowDialog(Convert.ToInt32(lvTVSources.SelectedItems(0).Text)) = DialogResult.OK Then
                     RefreshTVSources()
-                    sResult.NeedsReload_TVShow = True
+                    If dTVSource.NeedsReload Then sResult.NeedsReload_TVShow = True
                     SetApplyButton(True)
                 End If
             End Using
@@ -2511,7 +2515,6 @@ Public Class dlgSettings
     Private Sub chkMovieSetUseExtended_CheckedChanged(ByVal sender As Object, ByVal e As EventArgs) Handles chkMovieSetUseExtended.CheckedChanged
         SetApplyButton(True)
 
-        btnMovieSetPathExtendedBrowse.Enabled = chkMovieSetUseExtended.Checked
         chkMovieSetBannerExtended.Enabled = chkMovieSetUseExtended.Checked
         chkMovieSetClearArtExtended.Enabled = chkMovieSetUseExtended.Checked
         chkMovieSetClearLogoExtended.Enabled = chkMovieSetUseExtended.Checked
@@ -2520,7 +2523,6 @@ Public Class dlgSettings
         chkMovieSetKeyartExtended.Enabled = chkMovieSetUseExtended.Checked
         chkMovieSetLandscapeExtended.Enabled = chkMovieSetUseExtended.Checked
         chkMovieSetPosterExtended.Enabled = chkMovieSetUseExtended.Checked
-        txtMovieSetPathExtended.Enabled = chkMovieSetUseExtended.Checked
 
         If Not chkMovieSetUseExtended.Checked Then
             chkMovieSetBannerExtended.Checked = False
@@ -2546,7 +2548,6 @@ Public Class dlgSettings
     Private Sub chkMovieSetUseMatrix_CheckedChanged(ByVal sender As Object, ByVal e As EventArgs) Handles chkMovieSetUseMatrix.CheckedChanged
         SetApplyButton(True)
 
-        btnMovieSetPathMatrixBrowse.Enabled = chkMovieSetUseMatrix.Checked
         chkMovieSetBannerMatrix.Enabled = chkMovieSetUseMatrix.Checked
         chkMovieSetClearArtMatrix.Enabled = chkMovieSetUseMatrix.Checked
         chkMovieSetClearLogoMatrix.Enabled = chkMovieSetUseMatrix.Checked
@@ -2555,7 +2556,6 @@ Public Class dlgSettings
         chkMovieSetKeyartMatrix.Enabled = chkMovieSetUseMatrix.Checked
         chkMovieSetLandscapeMatrix.Enabled = chkMovieSetUseMatrix.Checked
         chkMovieSetPosterMatrix.Enabled = chkMovieSetUseMatrix.Checked
-        txtMovieSetPathMatrix.Enabled = chkMovieSetUseMatrix.Checked
 
         If Not chkMovieSetUseMatrix.Checked Then
             chkMovieSetBannerMatrix.Checked = False
@@ -2581,14 +2581,12 @@ Public Class dlgSettings
     Private Sub chkMovieSetUseMSAA_CheckedChanged(ByVal sender As Object, ByVal e As EventArgs) Handles chkMovieSetUseMSAA.CheckedChanged
         SetApplyButton(True)
 
-        btnMovieSetPathMSAABrowse.Enabled = chkMovieSetUseMSAA.Checked
         chkMovieSetBannerMSAA.Enabled = chkMovieSetUseMSAA.Checked
         chkMovieSetClearArtMSAA.Enabled = chkMovieSetUseMSAA.Checked
         chkMovieSetClearLogoMSAA.Enabled = chkMovieSetUseMSAA.Checked
         chkMovieSetFanartMSAA.Enabled = chkMovieSetUseMSAA.Checked
         chkMovieSetLandscapeMSAA.Enabled = chkMovieSetUseMSAA.Checked
         chkMovieSetPosterMSAA.Enabled = chkMovieSetUseMSAA.Checked
-        txtMovieSetPathMSAA.Enabled = chkMovieSetUseMSAA.Checked
 
         If Not chkMovieSetUseMSAA.Checked Then
             chkMovieSetBannerMSAA.Checked = False
@@ -3980,7 +3978,17 @@ Public Class dlgSettings
         sResult.DidCancel = False
         didApply = False
         NoUpdate = False
+        SelectInitialPanel()
         RaiseEvent LoadEnd()
+    End Sub
+
+    Private Sub SelectInitialPanel()
+        If String.IsNullOrEmpty(InitialPanel) Then Return
+        Dim panel = SettingsPanels.FirstOrDefault(Function(s) s.Name = InitialPanel)
+        If panel Is Nothing Then Return
+        currText = panel.Type
+        FillList(currText)
+        tvSettingsList.SelectedNode = tvSettingsList.Nodes.Find(panel.Name, True).FirstOrDefault()
     End Sub
 
     Private Sub Handle_ModuleSettingsChanged()
@@ -4540,7 +4548,7 @@ Public Class dlgSettings
             Using dMovieSource As New dlgSourceMovie
                 If dMovieSource.ShowDialog(Convert.ToInt32(lvMovieSources.SelectedItems(0).Text)) = DialogResult.OK Then
                     RefreshMovieSources()
-                    sResult.NeedsReload_Movie = True 'TODO: Check if we have to use Reload or DBUpdate
+                    If dMovieSource.NeedsReload Then sResult.NeedsReload_Movie = True
                     SetApplyButton(True)
                 End If
             End Using
@@ -4572,7 +4580,7 @@ Public Class dlgSettings
             Using dTVSource As New dlgSourceTVShow
                 If dTVSource.ShowDialog(Convert.ToInt32(lvTVSources.SelectedItems(0).Text)) = DialogResult.OK Then
                     RefreshTVSources()
-                    sResult.NeedsReload_TVShow = True
+                    If dTVSource.NeedsReload Then sResult.NeedsReload_TVShow = True
                     SetApplyButton(True)
                 End If
             End Using
@@ -7200,6 +7208,18 @@ Public Class dlgSettings
             Return String.Compare(CType(x, ListViewItem).SubItems(col).Text, CType(y, ListViewItem).SubItems(col).Text)
         End Function
     End Class
+
+    ''' <summary>
+    ''' A folder has no effect unless its naming scheme is enabled, so choosing one enables it
+    ''' </summary>
+    Private Sub txtMovieSetPath_TextChanged(sender As Object, e As EventArgs) Handles txtMovieSetPathExtended.TextChanged, txtMovieSetPathMatrix.TextChanged, txtMovieSetPathMSAA.TextChanged
+        If NoUpdate Then Return
+        SetApplyButton(True)
+        If String.IsNullOrWhiteSpace(DirectCast(sender, TextBox).Text) Then Return
+        If sender Is txtMovieSetPathExtended Then chkMovieSetUseExtended.Checked = True
+        If sender Is txtMovieSetPathMatrix Then chkMovieSetUseMatrix.Checked = True
+        If sender Is txtMovieSetPathMSAA Then chkMovieSetUseMSAA.Checked = True
+    End Sub
 
     Private Sub btnMovieSetPathExtendedBrowse_Click(sender As Object, e As EventArgs) Handles btnMovieSetPathExtendedBrowse.Click
         Try
