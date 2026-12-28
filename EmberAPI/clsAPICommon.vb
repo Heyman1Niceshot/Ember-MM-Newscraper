@@ -817,6 +817,7 @@ Public Class Enums
         Added_TVShow
         CleaningDatabase
         CurrentSource
+        FoldersUnreachable
         PreliminaryTasks
         Refresh_TVShow
         ScannerEnded

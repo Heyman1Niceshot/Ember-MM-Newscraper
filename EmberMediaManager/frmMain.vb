@@ -42,6 +42,9 @@ Public Class frmMain
     Friend WithEvents bwLoadImages_TVShow As New ComponentModel.BackgroundWorker
     Friend WithEvents bwMovieScraper As New ComponentModel.BackgroundWorker
     Friend WithEvents bwMovieSetScraper As New ComponentModel.BackgroundWorker
+    Private _movieSetTextOnlyAccepted As Boolean = False
+    Private _changeEpisodeIsRunning As Boolean = False
+    Private WithEvents tmrArtworkProblems As New Timer With {.Interval = 2000}
     Friend WithEvents bwReload_Movies As New ComponentModel.BackgroundWorker
     Friend WithEvents bwReload_MovieSets As New ComponentModel.BackgroundWorker
     Friend WithEvents bwReload_TVShows As New ComponentModel.BackgroundWorker
@@ -57,6 +60,8 @@ Public Class frmMain
     Private fTaskManager As New TaskManager
 
     Private IsSavingTVShow As Boolean = False
+    Private _reloadMissing As Integer
+    Private _reloadWithSync As Boolean
     Private CloseAfterSavingTVShow As Boolean = False
 
     Private TaskList As New List(Of Task)
@@ -1028,7 +1033,7 @@ Public Class frmMain
 
     Private Sub bwCleanDB_DoWork(ByVal sender As Object, ByVal e As System.ComponentModel.DoWorkEventArgs) Handles bwCleanDB.DoWork
         Dim Args As Structures.ScanOrClean = DirectCast(e.Argument, Structures.ScanOrClean)
-        Master.DB.Clean(Args.Movies, Args.MovieSets, Args.TV)
+        e.Result = Master.DB.Clean(Args.Movies, Args.MovieSets, Args.TV)
     End Sub
 
     Private Sub bwCleanDB_RunWorkerCompleted(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwCleanDB.RunWorkerCompleted
@@ -1036,6 +1041,18 @@ Public Class frmMain
         tspbLoading.Visible = False
 
         FillList_Main(True, True, True)
+
+        If e.Error IsNot Nothing Then
+            logger.Error(e.Error, "[Clean Database] stopped by an error")
+        ElseIf Not e.Cancelled Then
+            Dim unavailable = DirectCast(e.Result, List(Of String))
+            If unavailable.Count > 0 Then
+                MessageBox.Show(String.Concat(Master.eLang.GetString(99999, "These source folders could not be reached. Nothing that belongs to them was removed:"), Environment.NewLine, Environment.NewLine,
+                                              String.Join(Environment.NewLine, unavailable), Environment.NewLine, Environment.NewLine,
+                                              Master.eLang.GetString(99999, "Reconnect them and clean the database again.")),
+                                Master.eLang.GetString(709, "Clean Database"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            End If
+        End If
     End Sub
 
     Private Sub bwDownloadPic_DoWork(ByVal sender As Object, ByVal e As System.ComponentModel.DoWorkEventArgs) Handles bwDownloadPic.DoWork
@@ -1424,6 +1441,7 @@ Public Class frmMain
     End Sub
 
     Private Sub bwMovieScraper_Completed(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwMovieScraper.RunWorkerCompleted
+        If ScraperStoppedByError(e) Then Return
         Dim Res As Results = DirectCast(e.Result, Results)
 
         If Res.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Not Res.Cancelled Then
@@ -1643,6 +1661,7 @@ Public Class frmMain
     End Sub
 
     Private Sub bwMovieSetScraper_Completed(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwMovieSetScraper.RunWorkerCompleted
+        If ScraperStoppedByError(e) Then Return
         Dim Res As Results = DirectCast(e.Result, Results)
 
         If Res.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Not Res.Cancelled Then
@@ -1756,7 +1775,7 @@ Public Class frmMain
                     Dim SearchResultsContainer As New MediaContainers.SearchResultsContainer
                     bwMovieSetScraper.ReportProgress(-3, String.Concat(Master.eLang.GetString(254, "Scraping Images"), ":"))
                     If Not ModulesManager.Instance.ScrapeImage_MovieSet(DBScrapeMovieSet, SearchResultsContainer, tScrapeItem.ScrapeModifiers) Then
-                        If Args.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Master.eSettings.MovieImagesDisplayImageSelect Then
+                        If Args.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Master.eSettings.MovieSetImagesDisplayImageSelect Then
                             Using dImgSelect As New dlgImgSelect
                                 If dImgSelect.ShowDialog(DBScrapeMovieSet, SearchResultsContainer, tScrapeItem.ScrapeModifiers) = DialogResult.OK Then
                                     Images.SetPreferredImages(DBScrapeMovieSet, dImgSelect.Result)
@@ -1769,7 +1788,7 @@ Public Class frmMain
                     End If
                 End If
 
-                If bwMovieScraper.CancellationPending Then Exit For
+                If bwMovieSetScraper.CancellationPending Then Exit For
 
                 If Not (Args.ScrapeType = Enums.ScrapeType.SingleScrape) Then
                     bwMovieSetScraper.ReportProgress(-3, String.Concat(Master.eLang.GetString(399, "Downloading and Saving Contents into Database"), ":"))
@@ -1801,6 +1820,7 @@ Public Class frmMain
     End Sub
 
     Private Sub bwTVScraper_Completed(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwTVScraper.RunWorkerCompleted
+        If ScraperStoppedByError(e) Then Return
         Dim Res As Results = DirectCast(e.Result, Results)
 
         If Res.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Not Res.Cancelled Then
@@ -1981,6 +2001,7 @@ Public Class frmMain
     End Sub
 
     Private Sub bwTVEpisodeScraper_Completed(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwTVEpisodeScraper.RunWorkerCompleted
+        If ScraperStoppedByError(e) Then Return
         Dim Res As Results = DirectCast(e.Result, Results)
 
         If Res.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Not Res.Cancelled Then
@@ -2131,6 +2152,7 @@ Public Class frmMain
     End Sub
 
     Private Sub bwTVSeasonScraper_Completed(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwTVSeasonScraper.RunWorkerCompleted
+        If ScraperStoppedByError(e) Then Return
         Dim Res As Results = DirectCast(e.Result, Results)
 
         If Res.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Not Res.Cancelled Then
@@ -2273,19 +2295,24 @@ Public Class frmMain
             MovieIDs.Add(Convert.ToInt64(sRow.Item("idMovie")), sRow.Item("ListTitle").ToString)
         Next
 
-        Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
-            For Each KVP As KeyValuePair(Of Long, String) In MovieIDs
-                If bwReload_Movies.CancellationPending Then Return
-                bwReload_Movies.ReportProgress(iCount, KVP.Value)
-                If Reload_Movie(KVP.Key, True, False) Then
-                    doFill = True
-                Else
-                    bwReload_Movies.ReportProgress(-1, KVP.Key)
-                End If
-                iCount += 1
-            Next
-            SQLtransaction.Commit()
-        End Using
+        ModulesManager.Instance.SkipSync = Not _reloadWithSync
+        Try
+            Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
+                For Each KVP As KeyValuePair(Of Long, String) In MovieIDs
+                    If bwReload_Movies.CancellationPending Then Return
+                    bwReload_Movies.ReportProgress(iCount, KVP.Value)
+                    If Reload_Movie(KVP.Key, True, False) Then
+                        doFill = True
+                    Else
+                        bwReload_Movies.ReportProgress(-1, KVP.Key)
+                    End If
+                    iCount += 1
+                Next
+                SQLtransaction.Commit()
+            End Using
+        Finally
+            ModulesManager.Instance.SkipSync = False
+        End Try
         e.Result = New Results With {.doFill = doFill}
     End Sub
 
@@ -2311,6 +2338,7 @@ Public Class frmMain
             SetControlsEnabled(True)
         End If
         Cursor = Cursors.Default
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub bwReload_MovieSets_DoWork(ByVal sender As Object, ByVal e As System.ComponentModel.DoWorkEventArgs) Handles bwReload_MovieSets.DoWork
@@ -2322,19 +2350,24 @@ Public Class frmMain
             MovieSetIDs.Add(Convert.ToInt64(sRow.Item("idSet")), sRow.Item("ListTitle").ToString)
         Next
 
-        Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
-            For Each KVP As KeyValuePair(Of Long, String) In MovieSetIDs
-                If bwReload_MovieSets.CancellationPending Then Return
-                bwReload_MovieSets.ReportProgress(iCount, KVP.Value)
-                If Reload_MovieSet(KVP.Key, True) Then
-                    doFill = True
-                Else
-                    bwReload_MovieSets.ReportProgress(-1, KVP.Key)
-                End If
-                iCount += 1
-            Next
-            SQLtransaction.Commit()
-        End Using
+        ModulesManager.Instance.SkipSync = Not _reloadWithSync
+        Try
+            Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
+                For Each KVP As KeyValuePair(Of Long, String) In MovieSetIDs
+                    If bwReload_MovieSets.CancellationPending Then Return
+                    bwReload_MovieSets.ReportProgress(iCount, KVP.Value)
+                    If Reload_MovieSet(KVP.Key, True) Then
+                        doFill = True
+                    Else
+                        bwReload_MovieSets.ReportProgress(-1, KVP.Key)
+                    End If
+                    iCount += 1
+                Next
+                SQLtransaction.Commit()
+            End Using
+        Finally
+            ModulesManager.Instance.SkipSync = False
+        End Try
         e.Result = New Results With {.doFill = doFill}
     End Sub
 
@@ -2360,6 +2393,7 @@ Public Class frmMain
             SetControlsEnabled(True)
         End If
         Cursor = Cursors.Default
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub bwReload_TVShows_DoWork(ByVal sender As Object, ByVal e As System.ComponentModel.DoWorkEventArgs) Handles bwReload_TVShows.DoWork
@@ -2372,19 +2406,24 @@ Public Class frmMain
             ShowIDs.Add(Convert.ToInt64(sRow.Item("idShow")), sRow.Item("ListTitle").ToString)
         Next
 
-        Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
-            For Each KVP As KeyValuePair(Of Long, String) In ShowIDs
-                If bwReload_TVShows.CancellationPending Then Return
-                bwReload_TVShows.ReportProgress(iCount, KVP.Value)
-                If Reload_TVShow(KVP.Key, True, False, reloadFull) Then
-                    doFill = True
-                Else
-                    bwReload_TVShows.ReportProgress(-1, KVP.Key)
-                End If
-                iCount += 1
-            Next
-            SQLtransaction.Commit()
-        End Using
+        ModulesManager.Instance.SkipSync = Not _reloadWithSync
+        Try
+            Using SQLtransaction As SQLite.SQLiteTransaction = Master.DB.MyVideosDBConn.BeginTransaction()
+                For Each KVP As KeyValuePair(Of Long, String) In ShowIDs
+                    If bwReload_TVShows.CancellationPending Then Return
+                    bwReload_TVShows.ReportProgress(iCount, KVP.Value)
+                    If Reload_TVShow(KVP.Key, True, False, reloadFull) Then
+                        doFill = True
+                    Else
+                        bwReload_TVShows.ReportProgress(-1, KVP.Key)
+                    End If
+                    iCount += 1
+                Next
+                SQLtransaction.Commit()
+            End Using
+        Finally
+            ModulesManager.Instance.SkipSync = False
+        End Try
         e.Result = New Results With {.doFill = doFill}
     End Sub
 
@@ -2409,6 +2448,7 @@ Public Class frmMain
             SetControlsEnabled(True)
         End If
         Cursor = Cursors.Default
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub bwRewriteContent_DoWork(ByVal sender As Object, ByVal e As System.ComponentModel.DoWorkEventArgs) Handles bwRewriteContent.DoWork
@@ -3809,58 +3849,66 @@ Public Class frmMain
 
         SetControlsEnabled(False, True)
 
-        Dim tmpEpisode As Database.DBElement = Master.DB.Load_TVEpisode(ID, True)
-        Dim tmpShow As Database.DBElement = Master.DB.Load_TVShow(ShowID, False, False)
+        _changeEpisodeIsRunning = True
+        Try
+            Dim tmpEpisode As Database.DBElement = Master.DB.Load_TVEpisode(ID, True)
+            Dim tmpShow As Database.DBElement = Master.DB.Load_TVShow(ShowID, False, False)
 
-        Dim ScrapeModifiers As New Structures.ScrapeModifiers
-        Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.MainNFO, True)
-        Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.withEpisodes, True)
+            Dim ScrapeModifiers As New Structures.ScrapeModifiers
+            Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.MainNFO, True)
+            Functions.SetScrapeModifiers(ScrapeModifiers, Enums.ModifierType.withEpisodes, True)
 
-        'Getting the episode list scrapes the whole show with all episodes, which can take a while. It used to run on the
-        'UI thread, so Ember looked frozen ("Change Episode makes EMM unresponsive"). Run it on its own STA thread
-        '(scrapers may show dialogs) and keep the UI alive meanwhile.
-        Dim bCancelled As Boolean
-        Dim tScrapeError As Exception = Nothing
-        Dim tScrapeThread As New Threading.Thread(Sub()
-                                                      Try
-                                                          bCancelled = ModulesManager.Instance.ScrapeData_TVShow(tmpShow, ScrapeModifiers, Enums.ScrapeType.SingleScrape, Master.DefaultOptions_TV, True)
-                                                      Catch ex As Exception
-                                                          tScrapeError = ex
-                                                      End Try
-                                                  End Sub)
-        tScrapeThread.SetApartmentState(Threading.ApartmentState.STA)
-        tScrapeThread.IsBackground = True
-        Cursor = Cursors.WaitCursor
-        tScrapeThread.Start()
-        While tScrapeThread.IsAlive
-            Application.DoEvents()
-            tScrapeThread.Join(50)
-        End While
-        Cursor = Cursors.Default
-        If tScrapeError IsNot Nothing Then
-            logger.Error(tScrapeError, "[cmnuEpisodeChange_Click] scraping the episode list failed")
-            bCancelled = True
-        End If
-
-        If Not bCancelled Then
-            If tmpShow.Episodes IsNot Nothing AndAlso tmpShow.Episodes.Count > 0 Then
-                Dim dlgChangeEp As New dlgTVChangeEp(tmpShow)
-                If dlgChangeEp.ShowDialog = DialogResult.OK Then
-                    If dlgChangeEp.Result.Count > 0 Then
-                        If Master.eSettings.TVScraperMetaDataScan Then
-                            MediaInfo.UpdateTVMediaInfo(tmpEpisode)
-                        End If
-                        Master.DB.Change_TVEpisode(tmpEpisode, dlgChangeEp.Result, False)
-                    End If
-                End If
-            Else
-                MessageBox.Show(Master.eLang.GetString(943, "There are no known episodes for this show. Scrape the show, season, or episode and try again."), Master.eLang.GetString(944, "No Known Episodes"), MessageBoxButtons.OK, MessageBoxIcon.Information)
+            'Getting the episode list scrapes the whole show with all episodes, which can take a while. It used to run on the
+            'UI thread, so Ember looked frozen ("Change Episode makes EMM unresponsive"). Run it on its own STA thread
+            '(scrapers may show dialogs) and keep the UI alive meanwhile.
+            Dim bCancelled As Boolean
+            Dim tScrapeError As Exception = Nothing
+            Dim tScrapeThread As New Threading.Thread(Sub()
+                                                          Try
+                                                              bCancelled = ModulesManager.Instance.ScrapeData_TVShow(tmpShow, ScrapeModifiers, Enums.ScrapeType.SingleScrape, Master.DefaultOptions_TV, True)
+                                                          Catch ex As Exception
+                                                              tScrapeError = ex
+                                                          End Try
+                                                      End Sub)
+            tScrapeThread.SetApartmentState(Threading.ApartmentState.STA)
+            tScrapeThread.IsBackground = True
+            Cursor = Cursors.WaitCursor
+            tScrapeThread.Start()
+            While tScrapeThread.IsAlive
+                Application.DoEvents()
+                tScrapeThread.Join(50)
+            End While
+            Cursor = Cursors.Default
+            If tScrapeError IsNot Nothing Then
+                logger.Error(tScrapeError, "[cmnuEpisodeChange_Click] scraping the episode list failed")
+                bCancelled = True
             End If
-        End If
 
-        RefreshRow_TVShow(ShowID, True)
+            If Not bCancelled Then
+                If tmpShow.Episodes IsNot Nothing AndAlso tmpShow.Episodes.Count > 0 Then
+                    Dim dlgChangeEp As New dlgTVChangeEp(tmpShow)
+                    If dlgChangeEp.ShowDialog = DialogResult.OK Then
+                        If dlgChangeEp.Result.Count > 0 Then
+                            If Master.eSettings.TVScraperMetaDataScan Then
+                                MediaInfo.UpdateTVMediaInfo(tmpEpisode)
+                            End If
+                            Master.DB.Change_TVEpisode(tmpEpisode, dlgChangeEp.Result, False)
+                        End If
+                    End If
+                Else
+                    MessageBox.Show(Master.eLang.GetString(943, "There are no known episodes for this show. Scrape the show, season, or episode and try again."), Master.eLang.GetString(944, "No Known Episodes"), MessageBoxButtons.OK, MessageBoxIcon.Information)
+                End If
+            End If
 
-        SetControlsEnabled(True)
+            RefreshRow_TVShow(ShowID, True)
+        Catch ex As Exception
+            logger.Error(ex, "cmnuEpisodeChange_Click")
+            MessageBox.Show(String.Concat(Master.eLang.GetString(99999, "The episode was not changed."), Environment.NewLine, Environment.NewLine, ex.Message), Master.eLang.GetString(772, "Change Episode"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
+        Finally
+            _changeEpisodeIsRunning = False
+            Cursor = Cursors.Default
+            SetControlsEnabled(True)
+        End Try
     End Sub
 
     Private Sub cmnuShowGetMissingEpisodes_Click(ByVal sender As Object, ByVal e As EventArgs) Handles cmnuShowGetMissingEpisodes.Click
@@ -4625,6 +4673,7 @@ Public Class frmMain
         Else
             DoTitleCheck()
         End If
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub cmnuMovieSetEdit_Click(ByVal sender As Object, ByVal e As EventArgs) Handles cmnuMovieSetEdit.Click
@@ -4858,6 +4907,7 @@ Public Class frmMain
         SetControlsEnabled(True)
 
         If doFill Then FillList_Main(False, False, True)
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub cmnuShowReloadFull_Click(ByVal sender As Object, ByVal e As EventArgs) Handles cmnuShowReloadFull.Click
@@ -4906,6 +4956,7 @@ Public Class frmMain
         SetControlsEnabled(True)
 
         If doFill Then FillList_Main(False, False, True)
+        ReloadAll_ShowMissing()
     End Sub
 
     Private Sub cmnuSeasonRemoveFromDB_Click(ByVal sender As Object, ByVal e As EventArgs) Handles cmnuSeasonRemoveFromDB.Click
@@ -8136,8 +8187,7 @@ Public Class frmMain
                     DBMovieSet = dEditMovieSet.Result
                     ModulesManager.Instance.RunGeneric(Enums.ModuleEventType.AfterEdit_MovieSet, Nothing, Nothing, False, DBMovieSet)
                     tslLoading.Text = String.Concat(Master.eLang.GetString(399, "Downloading and Saving Contents into Database"), ":")
-                    Master.DB.Save_MovieSet(DBMovieSet, False, True, True, True)
-                    RefreshRow_MovieSet(DBMovieSet.ID)
+                    If Save_MovieSet(DBMovieSet) Then RefreshRow_MovieSet(DBMovieSet.ID)
                 Case DialogResult.Retry
                     Dim ScrapeModifier As New Structures.ScrapeModifiers
                     Functions.SetScrapeModifiers(ScrapeModifier, Enums.ModifierType.All, True)
@@ -8231,6 +8281,22 @@ Public Class frmMain
     ''' </summary>
     ''' <returns><c>True</c> if the TV show was saved</returns>
     Private Function Save_TVShow(ByVal DBTVShow As Database.DBElement) As Boolean
+        Return Save_InBackground(DBTVShow.TVShow.Title, "TV show not saved", Sub(progress) Master.DB.Save_TVShow(DBTVShow, False, True, True, True, progress))
+    End Function
+
+    ''' <summary>
+    ''' Saves a movie set with all of its movies in the background
+    ''' </summary>
+    ''' <returns><c>True</c> if the movie set was saved</returns>
+    Private Function Save_MovieSet(ByVal DBMovieSet As Database.DBElement) As Boolean
+        Return Save_InBackground(DBMovieSet.MovieSet.Title, "Movie set not saved",
+                                 Sub(progress)
+                                     'the ID of a new movie set is set in this object
+                                     Master.DB.Save_MovieSet(DBMovieSet, False, True, True, True, progress)
+                                 End Sub)
+    End Function
+
+    Private Function Save_InBackground(ByVal strTitle As String, ByVal strFailed As String, ByVal save As Action(Of Action(Of Integer, Integer))) As Boolean
         Dim exError As Exception = Nothing
 
         IsSavingTVShow = True
@@ -8250,8 +8316,7 @@ Public Class frmMain
             Using bwSaveTVShow As New System.ComponentModel.BackgroundWorker With {.WorkerReportsProgress = True}
                 AddHandler bwSaveTVShow.DoWork,
                     Sub(sender, e)
-                        Master.DB.Save_TVShow(DBTVShow, False, True, True, True,
-                                              Sub(iDone, iSteps) bwSaveTVShow.ReportProgress(0, Tuple.Create(iDone, iSteps)))
+                        save(Sub(iDone, iSteps) bwSaveTVShow.ReportProgress(0, Tuple.Create(iDone, iSteps)))
                     End Sub
                 AddHandler bwSaveTVShow.ProgressChanged,
                     Sub(sender, e)
@@ -8277,9 +8342,9 @@ Public Class frmMain
         End Try
 
         If exError IsNot Nothing Then
-            logger.Error(exError, String.Format("[Save_TVShow] ""{0}"" could not be saved", DBTVShow.TVShow.Title))
-            Notifications.NewNotification(Notifications.Type.Error, "TV show not saved",
-                                          String.Format("{0}{1}The library was not changed, but some NFO or image files may be. See the log for details.", DBTVShow.TVShow.Title, Environment.NewLine))
+            logger.Error(exError, String.Format("[Save] ""{0}"" could not be saved", strTitle))
+            Notifications.NewNotification(Notifications.Type.Error, strFailed,
+                                          String.Format("{0}{1}The library was not changed, but some NFO or image files may be. See the log for details.", strTitle, Environment.NewLine))
         End If
 
         If CloseAfterSavingTVShow Then
@@ -10368,10 +10433,15 @@ Public Class frmMain
     Private Sub frmMain_FormClosing(ByVal sender As Object, ByVal e As FormClosingEventArgs) Handles MyBase.FormClosing
 
         If IsSavingTVShow Then
-            'the window is closed as soon as the TV show is saved, see Save_TVShow
+            'the window is closed as soon as everything is saved, see Save_InBackground
             e.Cancel = True
             CloseAfterSavingTVShow = True
-            SetStatus("Ember will close when the TV show is saved.")
+            SetStatus("Ember will close when saving is finished.")
+            Return
+        End If
+        If _changeEpisodeIsRunning Then
+            e.Cancel = True
+            SetStatus(Master.eLang.GetString(99999, "Ember is still working on Change Episode. Try again when it has finished."))
             Return
         End If
 
@@ -10787,7 +10857,28 @@ Public Class frmMain
             Activate()
             cmnuTray.Enabled = True
             If Not Functions.CheckIfWindows Then Mono_Shown()
+            If Not Master.isCL Then tmrArtworkProblems.Start()
         End If
+    End Sub
+
+    Private Shared Function JoinForMessage(ByVal lines As IEnumerable(Of String)) As String
+        Const limit As Integer = 15
+        Dim text As String = String.Join(Environment.NewLine, lines.Take(limit))
+        Return If(lines.Count > limit, String.Concat(text, Environment.NewLine, String.Format(Master.eLang.GetString(99999, "... and {0} more"), lines.Count - limit)), text)
+    End Function
+    ''' <summary>
+    ''' Images are saved by many windows and background tasks, so the summary waits until all of them have finished
+    ''' </summary>
+    Private Sub tmrArtworkProblems_Tick(ByVal sender As Object, ByVal e As EventArgs) Handles tmrArtworkProblems.Tick
+        If Not CanFocus OrElse _changeEpisodeIsRunning OrElse IsSavingTVShow OrElse fScanner.IsBusy OrElse bwCleanDB.IsBusy OrElse bwMovieScraper.IsBusy OrElse
+            bwMovieSetScraper.IsBusy OrElse bwTVScraper.IsBusy OrElse bwTVSeasonScraper.IsBusy OrElse bwTVEpisodeScraper.IsBusy OrElse
+            bwReload_Movies.IsBusy OrElse bwReload_MovieSets.IsBusy OrElse bwReload_TVShows.IsBusy OrElse bwRewriteContent.IsBusy Then Return
+        Dim problems = ArtworkProblems.TakeAll()
+        If problems.Count = 0 Then Return
+        MessageBox.Show(String.Concat(Master.eLang.GetString(99999, "Some new images could not be downloaded or saved. Images you already had were kept."), Environment.NewLine, Environment.NewLine,
+                                      JoinForMessage(problems), Environment.NewLine, Environment.NewLine,
+                                      Master.eLang.GetString(99999, "Scrape these items again later.")),
+                        Master.eLang.GetString(99999, "Images Not Updated"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
     End Sub
 
     Private Sub TaskRunCallBack(ByVal mType As Enums.ModuleEventType, ByRef _params As List(Of Object))
@@ -10884,7 +10975,14 @@ Public Class frmMain
                 End Select
 
             Case Enums.ModuleEventType.AfterEdit_Movie
-                RefreshRow_Movie(Convert.ToInt64(_params(0)))
+                Dim lngMovieID = Convert.ToInt64(_params(0))
+                If IsSavingTVShow AndAlso InvokeRequired Then
+                    'the movies of a movie set are saved in the background
+                    Dim aRefresh As Action = Sub() RefreshRow_Movie(lngMovieID)
+                    Invoke(aRefresh)
+                Else
+                    RefreshRow_Movie(lngMovieID)
+                End If
 
             Case Enums.ModuleEventType.AfterEdit_TVEpisode
                 RefreshRow_TVEpisode(Convert.ToInt64(_params(0)))
@@ -11416,15 +11514,15 @@ Public Class frmMain
     End Sub
 
     Private Sub mnuMainToolsReloadMovies_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainToolsReloadMovies.Click, cmnuTrayToolsReloadMovies.Click
-        ReloadAll_Movie()
+        If ReloadAll_Ask(True, False, False, False) Then ReloadAll_Movie()
     End Sub
 
     Private Sub mnuMainToolsReloadMovieSets_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainToolsReloadMovieSets.Click
-        ReloadAll_MovieSet()
+        If ReloadAll_Ask(False, True, False, False) Then ReloadAll_MovieSet()
     End Sub
 
     Private Sub mnuMainToolsReloadTVShows_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainToolsReloadTVShows.Click
-        ReloadAll_TVShow(True)
+        If ReloadAll_Ask(False, False, True, False) Then ReloadAll_TVShow(True)
     End Sub
 
     Private Sub mnuMainToolsRewriteContentMovieAll_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainToolsRewriteContentMovieAll.Click
@@ -12776,7 +12874,40 @@ Public Class frmMain
         End If
     End Sub
 
+    ''' <summary>
+    ''' Only one scrape can run at a time
+    ''' </summary>
+    Private Function ScrapeIsRunning() As Boolean
+        If Not (bwMovieScraper.IsBusy OrElse bwMovieSetScraper.IsBusy OrElse bwTVScraper.IsBusy OrElse
+            bwTVSeasonScraper.IsBusy OrElse bwTVEpisodeScraper.IsBusy) Then Return False
+
+        MessageBox.Show(Master.eLang.GetString(99999, "Ember is still scraping. Please wait until it's done, or cancel it first."),
+                        Master.eLang.GetString(99999, "Scraping"), MessageBoxButtons.OK, MessageBoxIcon.Information)
+        Return True
+    End Function
+
+    ''' <summary>
+    ''' An unexpected error must not leave the main window locked
+    ''' </summary>
+    Private Function ScraperStoppedByError(ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) As Boolean
+        If e.Error Is Nothing Then Return False
+
+        logger.Error(e.Error, "[Scraper] stopped by an error")
+        tslLoading.Visible = False
+        tspbLoading.Visible = False
+        btnCancel.Visible = False
+        lblCanceling.Visible = False
+        prbCanceling.Visible = False
+        pnlCancel.Visible = False
+        SetControlsEnabled(True)
+        Notifications.NewNotification(Notifications.Type.Error, Master.eLang.GetString(99999, "Scraping stopped"),
+                                      String.Concat(Master.eLang.GetString(99999, "Scraping was stopped by an error. See the log for details."), Environment.NewLine, e.Error.Message))
+        Return True
+    End Function
+
     Private Sub CreateScrapeList_Movie(ByVal sType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal ScrapeModifiers As Structures.ScrapeModifiers)
+        If ScrapeIsRunning() Then Return
+
         Dim DataRowList As New List(Of DataRow)
         Dim ScrapeList As New List(Of ScrapeItem)
 
@@ -12959,7 +13090,38 @@ Public Class frmMain
         End If
     End Sub
 
+    Friend Shared ReadOnly Property MovieSetArtworkFolderMissingText As String
+        Get
+            Return String.Format(Master.eLang.GetString(99999, "Ember has no folder for movie set images yet, so it can only save the title and plot.{0}{0}To choose one: Settings > MovieSets > Files and Sources > Kodi tab, then click ""..."" next to Path under Defaults."), Environment.NewLine)
+        End Get
+    End Property
+    ''' <summary>
+    ''' Offers to open the settings if movie set images are requested but can not be saved anywhere
+    ''' </summary>
+    ''' <returns>True if the user wants to choose the folder instead of scraping</returns>
+    Private Function MovieSetArtworkFolderIsWanted(ByVal modifiers As Structures.ScrapeModifiers) As Boolean
+        With modifiers
+            If Not (.MainBanner OrElse .MainClearArt OrElse .MainClearLogo OrElse .MainDiscArt OrElse .MainFanart OrElse
+                .MainKeyart OrElse .MainLandscape OrElse .MainPoster) OrElse Master.eSettings.MovieSetArtworkAnyEnabled Then Return False
+        End With
+        logger.Warn("[MovieSet Scraper] No folder for movie set images is configured, only the title and plot can be saved.")
+        If Master.isCL OrElse _movieSetTextOnlyAccepted Then Return False
+
+        If MessageBox.Show(String.Concat(MovieSetArtworkFolderMissingText, Environment.NewLine, Environment.NewLine,
+                                         Master.eLang.GetString(99999, "Open that page now? Choose No to scrape only the title and plot.")),
+                           Master.eLang.GetString(1203, "MovieSets"), MessageBoxButtons.YesNo, MessageBoxIcon.Information) = DialogResult.Yes Then
+            Settings_Open("pnlMovieSetSources")
+            Return True
+        End If
+        _movieSetTextOnlyAccepted = True
+        Return False
+    End Function
+
+
     Private Sub CreateScrapeList_MovieSet(ByVal sType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal ScrapeModifiers As Structures.ScrapeModifiers)
+        If ScrapeIsRunning() Then Return
+
+        If MovieSetArtworkFolderIsWanted(ScrapeModifiers) Then Return
         Dim DataRowList As New List(Of DataRow)
         Dim ScrapeList As New List(Of ScrapeItem)
 
@@ -13127,6 +13289,8 @@ Public Class frmMain
     End Sub
 
     Private Sub CreateScrapeList_TV(ByVal sType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal ScrapeModifiers As Structures.ScrapeModifiers)
+        If ScrapeIsRunning() Then Return
+
         Dim DataRowList As New List(Of DataRow)
         Dim ScrapeList As New List(Of ScrapeItem)
 
@@ -13329,6 +13493,8 @@ Public Class frmMain
     End Sub
 
     Private Sub CreateScrapeList_TVEpisode(ByVal sType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal ScrapeModifiers As Structures.ScrapeModifiers)
+        If ScrapeIsRunning() Then Return
+
         Dim DataRowList As New List(Of DataRow)
         Dim ScrapeList As New List(Of ScrapeItem)
 
@@ -13482,6 +13648,8 @@ Public Class frmMain
     End Sub
 
     Private Sub CreateScrapeList_TVSeason(ByVal sType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal ScrapeModifiers As Structures.ScrapeModifiers)
+        If ScrapeIsRunning() Then Return
+
         Dim DataRowList As New List(Of DataRow)
         Dim ScrapeList As New List(Of ScrapeItem)
 
@@ -15571,6 +15739,32 @@ Public Class frmMain
             chkFilterMissing_Shows.Checked Then RunFilter_Shows()
     End Sub
 
+    ''' <summary>
+    ''' Asks before everything is loaded again from the NFO files. The question also decides whether Kodi gets everything again.
+    ''' </summary>
+    Private Function ReloadAll_Ask(ByVal movies As Boolean, ByVal movieSets As Boolean, ByVal tvShows As Boolean, ByVal afterSettings As Boolean) As Boolean
+        Dim content As New List(Of String)
+        If movies AndAlso dtMovies.Rows.Count > 0 Then content.Add(String.Format("{0} {1}", dtMovies.Rows.Count.ToString("N0"), Master.eLang.GetString(36, "Movies")))
+        If movieSets AndAlso dtMovieSets.Rows.Count > 0 Then content.Add(String.Format("{0} {1}", dtMovieSets.Rows.Count.ToString("N0"), Master.eLang.GetString(1203, "MovieSets")))
+        If tvShows AndAlso dtTVShows.Rows.Count > 0 Then content.Add(String.Format("{0} {1}", dtTVShows.Rows.Count.ToString("N0"), Master.eLang.GetString(653, "TV Shows")))
+        If content.Count = 0 Then Return False
+        Using dlg As New dlgReloadAll(String.Join(", ", content), afterSettings, ModulesManager.Instance.AnySyncEnabled)
+            If dlg.ShowDialog(Me) <> DialogResult.OK Then Return False
+            _reloadWithSync = dlg.WithSync
+            _reloadMissing = 0
+        End Using
+        Return True
+    End Function
+
+    ''' <summary>
+    ''' Tells once how many files or folders could not be found during a reload
+    ''' </summary>
+    Private Sub ReloadAll_ShowMissing()
+        Dim missing = _reloadMissing
+        _reloadMissing = 0
+        If missing > 0 Then MessageBox.Show(Me, String.Format(Master.eLang.GetString(99999, "{0} entries were not reloaded, because their files could not be found. They are still in your library and were not changed. If a drive was not connected, connect it and reload again."), missing.ToString("N0")), Master.eLang.GetString(99999, "Reload Everything"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
+    End Sub
+
     Private Sub ReloadAll_Movie()
         If dtMovies.Rows.Count > 0 Then
             Cursor = Cursors.WaitCursor
@@ -16010,10 +16204,11 @@ Public Class frmMain
     Private Function Reload_Movie(ByVal ID As Long, ByVal BatchMode As Boolean, ByVal showMessage As Boolean) As Boolean
         Dim DBMovie As Database.DBElement = Master.DB.Load_Movie(ID)
 
-        If DBMovie.IsOnline OrElse FileUtils.Common.CheckOnlineStatus_Movie(DBMovie, Not showMessage) Then
+        If DBMovie.IsOnline OrElse FileUtils.Common.CheckOnlineStatus_Movie(DBMovie, False) Then
             fScanner.Load_Movie(DBMovie, BatchMode)
             If Not BatchMode Then RefreshRow_Movie(DBMovie.ID)
         Else
+            If BatchMode AndAlso Not showMessage Then _reloadMissing += 1
             If showMessage AndAlso MessageBox.Show(String.Concat(Master.eLang.GetString(587, "This file is no longer available"), ".", Environment.NewLine,
                                                          Master.eLang.GetString(703, "Whould you like to remove it from the library?")),
                                                      Master.eLang.GetString(654, "Remove movie from library"),
@@ -16110,6 +16305,7 @@ Public Class frmMain
             fScanner.Load_TVShow(DBTVShow, False, BatchMode, False)
             If Not BatchMode Then RefreshRow_TVShow(DBTVShow.ID)
         Else
+            If BatchMode AndAlso Not showMessage Then _reloadMissing += 1
             If showMessage AndAlso MessageBox.Show(String.Concat(Master.eLang.GetString(719, "This path is no longer available"), ".", Environment.NewLine,
                                                          Master.eLang.GetString(703, "Whould you like to remove it from the library?")),
                                                      Master.eLang.GetString(776, "Remove tv show from library"),
@@ -16644,6 +16840,13 @@ Public Class frmMain
                 SetStatus(Master.eLang.GetString(644, "Cleaning Database..."))
             Case Enums.ScannerEventType.CurrentSource
                 SetStatus(String.Concat(String.Concat(Master.eLang.GetString(1131, "Scanning Source"), ":"), " ", eProgressValue.Message))
+            Case Enums.ScannerEventType.FoldersUnreachable
+                If Not Master.isCL Then
+                    MessageBox.Show(String.Concat(Master.eLang.GetString(99999, "These folders could not be read. Nothing from them has been changed or removed in Ember."), Environment.NewLine, Environment.NewLine,
+                                                  eProgressValue.Message, Environment.NewLine, Environment.NewLine,
+                                                  Master.eLang.GetString(99999, "Check that the drive or network computer is on, then update the library again.")),
+                                    Master.eLang.GetString(99999, "Library Update Incomplete"), MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                End If
             Case Enums.ScannerEventType.PreliminaryTasks
                 SetStatus(Master.eLang.GetString(116, "Performing Preliminary Tasks (Gathering Data)..."))
             Case Enums.ScannerEventType.Refresh_TVShow
@@ -17340,6 +17543,13 @@ Public Class frmMain
                     End If
                 End If
 
+                If (dresult.NeedsReload_Movie OrElse dresult.NeedsReload_MovieSet OrElse dresult.NeedsReload_TVEpisode OrElse dresult.NeedsReload_TVShow) AndAlso
+                    Not ReloadAll_Ask(dresult.NeedsReload_Movie, dresult.NeedsReload_MovieSet, dresult.NeedsReload_TVEpisode OrElse dresult.NeedsReload_TVShow, True) Then
+                    dresult.NeedsReload_Movie = False
+                    dresult.NeedsReload_MovieSet = False
+                    dresult.NeedsReload_TVEpisode = False
+                    dresult.NeedsReload_TVShow = False
+                End If
                 If dresult.NeedsReload_Movie Then
                     If Not fScanner.IsBusy Then
                         While bwLoadImages_Movie.IsBusy OrElse bwMovieScraper.IsBusy OrElse bwReload_Movies.IsBusy OrElse
@@ -17421,11 +17631,15 @@ Public Class frmMain
     End Sub
 
     Private Sub mnuMainEditSettings_Click(ByVal sender As Object, ByVal e As EventArgs) Handles mnuMainEditSettings.Click, cmnuTraySettings.Click
+        Settings_Open(String.Empty)
+    End Sub
+
+    Private Sub Settings_Open(ByVal initialPanel As String)
         Try
             SetControlsEnabled(False)
             pnlLoadSettings.Visible = True
 
-            Dim dThread As Threading.Thread = New Threading.Thread(AddressOf ShowSettings)
+            Dim dThread As Threading.Thread = New Threading.Thread(Sub() ShowSettings(initialPanel))
             dThread.SetApartmentState(Threading.ApartmentState.STA)
             dThread.Start()
         Catch ex As Exception
@@ -18194,13 +18408,13 @@ Public Class frmMain
     ''' Triggers the display of the Settings dialog
     ''' </summary>
     ''' <remarks></remarks>
-    Private Sub ShowSettings()
+    Private Sub ShowSettings(ByVal initialPanel As String)
         While ModulesManager.Instance.QueryAnyGenericIsBusy
             Application.DoEvents()
             Threading.Thread.Sleep(50)
         End While
 
-        Using dSettings As New dlgSettings
+        Using dSettings As New dlgSettings With {.InitialPanel = initialPanel}
             Invoke(New MySettingsShow(AddressOf SettingsShow), dSettings)
         End Using
     End Sub

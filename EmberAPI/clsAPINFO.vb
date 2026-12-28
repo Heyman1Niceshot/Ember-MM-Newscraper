@@ -915,10 +915,10 @@ Public Class NFO
 
             'Aired
             If (Not DBTVSeason.TVSeason.AiredSpecified OrElse Not Master.eSettings.TVLockEpisodeAired) AndAlso ScrapeOptions.bSeasonAired AndAlso
-                scrapedseason.AiredSpecified AndAlso Master.eSettings.TVScraperEpisodeAired AndAlso Not new_Aired Then
+                scrapedseason.AiredSpecified AndAlso Master.eSettings.TVScraperSeasonAired AndAlso Not new_Aired Then
                 DBTVSeason.TVSeason.Aired = scrapedseason.Aired
                 new_Aired = True
-            ElseIf Master.eSettings.TVScraperCleanFields AndAlso Not Master.eSettings.TVScraperEpisodeAired AndAlso Not Master.eSettings.TVLockEpisodeAired Then
+            ElseIf Master.eSettings.TVScraperCleanFields AndAlso Not Master.eSettings.TVScraperSeasonAired AndAlso Not Master.eSettings.TVLockEpisodeAired Then
                 DBTVSeason.TVSeason.Aired = String.Empty
             End If
 
@@ -2154,7 +2154,6 @@ Public Class NFO
                     strNewName = String.Format("{0}({1}).info", FileUtils.Common.RemoveExtFromPath(sPath), i)
                     i += 1
                 Loop While File.Exists(strNewName)
-                strNewName = String.Format("{0}({1}).info", FileUtils.Common.RemoveExtFromPath(sPath), i)
             End If
             My.Computer.FileSystem.RenameFile(sPath, Path.GetFileName(strNewName))
         Catch ex As Exception

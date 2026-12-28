@@ -32,7 +32,6 @@ Public Class dlgTMDBSearchResults_MovieSet
     Friend WithEvents tmrWait As New Timer
 
     Private _TMDB As Scraper
-    Private sHTTP As New HTTP
     Private _currnode As Integer = -1
     Private _prevnode As Integer = -2
     Private _SpecialSettings As TMDB_Data.SpecialSettings
@@ -125,33 +124,22 @@ Public Class dlgTMDBSearchResults_MovieSet
     Private Sub bwDownloadPic_DoWork(ByVal sender As Object, ByVal e As System.ComponentModel.DoWorkEventArgs) Handles bwDownloadPic.DoWork
         Dim Args As Arguments = DirectCast(e.Argument, Arguments)
 
-        sHTTP.StartDownloadImage(Args.Url)
-
-        While sHTTP.IsDownloading
-            Application.DoEvents()
-            Threading.Thread.Sleep(50)
-        End While
-
-        e.Result = New Results With {.Result = sHTTP.Image, .TmdbId = Args.TmdbId}
+        e.Result = New Results With {.Result = HTTP.DownloadPreview(Args.Url), .TmdbId = Args.TmdbId}
     End Sub
 
     Private Sub bwDownloadPic_RunWorkerCompleted(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwDownloadPic.RunWorkerCompleted
-        '//
-        ' Thread finished: display pic if it was able to get one
-        '\\
-
-        Dim Res As Results = DirectCast(e.Result, Results)
-
-        Try
-            pbPoster.Image = Res.Result
-            If Not _PosterCache.ContainsKey(Res.TmdbId) Then
-                _PosterCache.Add(Res.TmdbId, CType(Res.Result.Clone, Image))
-            End If
-        Catch ex As Exception
-            logger.Error(ex, New StackFrame().GetMethod().Name)
-        Finally
-            pnlPicStatus.Visible = False
-        End Try
+        'the user can have selected another result while the poster was loading
+        If sender IsNot bwDownloadPic OrElse IsDisposed OrElse Disposing Then Return
+        pnlPicStatus.Visible = False
+        If e.Error IsNot Nothing Then
+            logger.Warn("TMDB poster preview failed: {0}", e.Error.GetBaseException().GetType().FullName)
+            Return
+        End If
+        If e.Cancelled OrElse e.Result Is Nothing OrElse Not OK_Button.Enabled Then Return
+        Dim result = DirectCast(e.Result, Results)
+        If result.Result Is Nothing OrElse result.TmdbId <> _tmpMovieSet.UniqueIDs.TMDbId.ToString() Then Return
+        pbPoster.Image = result.Result
+        If Not _PosterCache.ContainsKey(result.TmdbId) Then _PosterCache.Add(result.TmdbId, result.Result)
     End Sub
 
     Private Sub Cancel_Button_Click(ByVal sender As Object, ByVal e As EventArgs) Handles Cancel_Button.Click

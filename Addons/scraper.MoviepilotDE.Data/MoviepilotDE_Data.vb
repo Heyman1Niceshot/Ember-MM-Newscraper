@@ -155,15 +155,16 @@ Public Class MoviepilotDE_Data
 
         LoadSettings()
 
-        Dim nMovie As New MediaContainers.Movie
+        Dim nResult As New Interfaces.ModuleResult_Data_Movie
         Dim FilteredOptions As Structures.ScrapeOptions = Functions.ScrapeOptionsAndAlso(ScrapeOptions, ConfigScrapeOptions)
 
         If ScrapeModifiers.MainNFO Then
-            nMovie = _scraper.GetMovieInfo(oDBMovie.Movie.OriginalTitle, oDBMovie.Movie.Title, oDBMovie.Movie.Year, FilteredOptions, oDBMovie.Language)
+            nResult = _scraper.FetchMovie(oDBMovie.Movie.OriginalTitle, oDBMovie.Movie.Title, oDBMovie.Movie.Year,
+                                          oDBMovie.Movie.UniqueIDs.IMDbId, FilteredOptions, oDBMovie.Language, Nothing)
         End If
 
         logger.Trace("[MoviepilotDE_Data] [Scraper_Movie] [Done]")
-        Return New Interfaces.ModuleResult_Data_Movie With {.Result = nMovie}
+        Return nResult
     End Function
 
     Public Sub ScraperOrderChanged() Implements Interfaces.ScraperModule_Data_Movie.ScraperOrderChanged

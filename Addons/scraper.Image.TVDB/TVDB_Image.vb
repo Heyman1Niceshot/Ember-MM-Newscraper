@@ -152,7 +152,7 @@ Public Class TVDB_Image
         ConfigModifier.MainFanart = AdvancedSettings.GetBooleanSetting("DoShowFanart", True)
         ConfigModifier.MainPoster = AdvancedSettings.GetBooleanSetting("DoShowPoster", True)
         ConfigModifier.MainExtrafanarts = ConfigModifier.MainFanart
-        ConfigModifier.MainFanart = ConfigModifier.MainPoster
+        ConfigModifier.MainKeyart = ConfigModifier.MainPoster
 
         strPrivateAPIKey = AdvancedSettings.GetSetting("ApiKey", "")
         'TheTVDB API v4: use the key and PIN entered in the TVDB data scraper settings (the old embedded v1 key does not work anymore)
@@ -185,7 +185,7 @@ Public Class TVDB_Image
         ConfigModifier.MainFanart = _setup.chkScrapeShowFanart.Checked
         ConfigModifier.MainPoster = _setup.chkScrapeShowPoster.Checked
         ConfigModifier.MainExtrafanarts = ConfigModifier.MainFanart
-        ConfigModifier.MainFanart = ConfigModifier.MainPoster
+        ConfigModifier.MainKeyart = ConfigModifier.MainPoster
         SaveSettings()
         If DoDispose Then
             RemoveHandler _setup.SetupScraperChanged, AddressOf Handle_SetupScraperChanged

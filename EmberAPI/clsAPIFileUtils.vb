@@ -114,6 +114,25 @@ Namespace FileUtils
 
     Public Class Common
 
+        Private Const DefaultStacking As String = "(.*?)([ _.-]*(?:cd|dvd|p(?:ar)?t|dis[ck])[0-9]+)(.*?)(\.[^.]+)$"
+
+        ''' <summary>
+        ''' Recycle bins, snapshots and thumbnail folders that a NAS shows inside of its shares. Their files are not part of the library.
+        ''' </summary>
+        Private Shared ReadOnly NasFolders As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase) From {
+            "@Recycle", "#recycle", ".recycle", "@Recently-Snapshot", "#snapshot", "@eaDir"}
+
+        Public Shared Function IsNasFolder(ByVal name As String) As Boolean
+            Return NasFolders.Contains(name)
+        End Function
+
+        ''' <returns>True if the file is in a NAS system folder below the source</returns>
+        Public Shared Function IsInNasFolder(ByVal filePath As String, ByVal sourcePath As String) As Boolean
+            If String.IsNullOrEmpty(filePath) Then Return False
+            Dim relative = If(Not String.IsNullOrEmpty(sourcePath) AndAlso filePath.StartsWith(sourcePath, StringComparison.OrdinalIgnoreCase), filePath.Substring(sourcePath.Length), filePath)
+            Return relative.Split(Path.DirectorySeparatorChar).Any(Function(part) IsNasFolder(part))
+        End Function
+
 #Region "Fields"
 
         Shared logger As Logger = LogManager.GetCurrentClassLogger()
@@ -816,10 +835,11 @@ Namespace FileUtils
         ''' </remarks>
         Public Shared Function RemoveStackingMarkers(ByVal strPath As String) As String
             'Don't do anything if DisableMultiPartMedia is True or strPath is String.Empty
-            If AdvancedSettings.GetBooleanSetting("DisableMultiPartMedia", False) OrElse String.IsNullOrEmpty(strPath) Then Return strPath
+            If AdvancedSettings.GetBooleanSetting("DisableMultiPartMedia", False, "*EmberAPP") OrElse String.IsNullOrEmpty(strPath) Then Return strPath
 
-            Dim FilePattern As String = AdvancedSettings.GetSetting("FileStacking", "(.*?)([ _.-]*(?:cd|dvd|p(?:ar)?t|dis[ck])[0-9]+)(.*?)(\.[^.]+)$")
-            Dim FolderPattern As String = AdvancedSettings.GetSetting("FolderStacking", "((cd|dvd|dis[ck])[0-9]+)$")
+            Dim FilePattern As String = AdvancedSettings.GetSetting("FileStacking", DefaultStacking, "*EmberAPP")
+            'the pattern is slow for a path without a part number, and these are nearly all
+            If FilePattern = DefaultStacking AndAlso Not Regex.IsMatch(strPath, "(?:cd|dvd|pt|part|dis[ck])[0-9]", RegexOptions.IgnoreCase) Then Return strPath
 
             Dim FileStacking = Regex.Match(strPath, FilePattern, RegexOptions.IgnoreCase)
             If FileStacking.Success Then
@@ -2537,7 +2557,7 @@ Namespace FileUtils
             For Each someChar In invalidPathChars
                 directoryName = directoryName.Replace(someChar, "_")
             Next
-            Return directoryName
+            Return directoryName.TrimEnd("."c, " "c)
         End Function
 
 #End Region 'Nested Types
