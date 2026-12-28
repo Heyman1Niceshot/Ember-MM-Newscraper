@@ -1872,14 +1872,21 @@ Public Class Database
 
     Public Function GetAll_MovieSetDetails() As List(Of MediaContainers.SetDetails)
         Dim nList As New List(Of MediaContainers.SetDetails)
-        For Each nSet In LoadAll_Moviesets()
-            nList.Add(New MediaContainers.SetDetails With {
-                      .ID = nSet.ID,
-                      .Plot = nSet.MovieSet.Plot,
-                      .Title = nSet.MovieSet.Title,
-                      .UniqueIDs = New MediaContainers.UniqueidContainer(Enums.ContentType.MovieSet) With {.TMDbId = nSet.MovieSet.UniqueIDs.TMDbId}
-                      })
-        Next
+        'a list of sets needs none of their movies, artwork or paths
+        Using sqlCommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
+            sqlCommand.CommandText = "SELECT idSet, Plot, Title FROM sets ORDER BY Title;"
+            Using sqlReader As SQLiteDataReader = sqlCommand.ExecuteReader()
+                While sqlReader.Read()
+                    Dim idSet As Long = Convert.ToInt64(sqlReader("idSet"))
+                    nList.Add(New MediaContainers.SetDetails With {
+                              .ID = idSet,
+                              .Plot = sqlReader("Plot").ToString,
+                              .Title = sqlReader("Title").ToString,
+                              .UniqueIDs = New MediaContainers.UniqueidContainer(Enums.ContentType.MovieSet) With {.TMDbId = Get_UniqueIDsForItem(idSet, Enums.ContentType.MovieSet).TMDbId}
+                              })
+                End While
+            End Using
+        End Using
         Return nList
     End Function
 

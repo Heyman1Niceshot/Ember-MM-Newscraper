@@ -1441,6 +1441,7 @@ Public Class frmMain
     End Sub
 
     Private Sub bwMovieScraper_Completed(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwMovieScraper.RunWorkerCompleted
+        If ScraperStoppedByError(e) Then Return
         Dim Res As Results = DirectCast(e.Result, Results)
 
         If Res.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Not Res.Cancelled Then
@@ -1660,6 +1661,7 @@ Public Class frmMain
     End Sub
 
     Private Sub bwMovieSetScraper_Completed(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwMovieSetScraper.RunWorkerCompleted
+        If ScraperStoppedByError(e) Then Return
         Dim Res As Results = DirectCast(e.Result, Results)
 
         If Res.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Not Res.Cancelled Then
@@ -1818,6 +1820,7 @@ Public Class frmMain
     End Sub
 
     Private Sub bwTVScraper_Completed(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwTVScraper.RunWorkerCompleted
+        If ScraperStoppedByError(e) Then Return
         Dim Res As Results = DirectCast(e.Result, Results)
 
         If Res.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Not Res.Cancelled Then
@@ -1998,6 +2001,7 @@ Public Class frmMain
     End Sub
 
     Private Sub bwTVEpisodeScraper_Completed(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwTVEpisodeScraper.RunWorkerCompleted
+        If ScraperStoppedByError(e) Then Return
         Dim Res As Results = DirectCast(e.Result, Results)
 
         If Res.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Not Res.Cancelled Then
@@ -2148,6 +2152,7 @@ Public Class frmMain
     End Sub
 
     Private Sub bwTVSeasonScraper_Completed(ByVal sender As Object, ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) Handles bwTVSeasonScraper.RunWorkerCompleted
+        If ScraperStoppedByError(e) Then Return
         Dim Res As Results = DirectCast(e.Result, Results)
 
         If Res.ScrapeType = Enums.ScrapeType.SingleScrape AndAlso Not Res.Cancelled Then
@@ -12868,7 +12873,40 @@ Public Class frmMain
         End If
     End Sub
 
+    ''' <summary>
+    ''' Only one scrape can run at a time
+    ''' </summary>
+    Private Function ScrapeIsRunning() As Boolean
+        If Not (bwMovieScraper.IsBusy OrElse bwMovieSetScraper.IsBusy OrElse bwTVScraper.IsBusy OrElse
+            bwTVSeasonScraper.IsBusy OrElse bwTVEpisodeScraper.IsBusy) Then Return False
+
+        MessageBox.Show(Master.eLang.GetString(99999, "Ember is still scraping. Please wait until it's done, or cancel it first."),
+                        Master.eLang.GetString(99999, "Scraping"), MessageBoxButtons.OK, MessageBoxIcon.Information)
+        Return True
+    End Function
+
+    ''' <summary>
+    ''' An unexpected error must not leave the main window locked
+    ''' </summary>
+    Private Function ScraperStoppedByError(ByVal e As System.ComponentModel.RunWorkerCompletedEventArgs) As Boolean
+        If e.Error Is Nothing Then Return False
+
+        logger.Error(e.Error, "[Scraper] stopped by an error")
+        tslLoading.Visible = False
+        tspbLoading.Visible = False
+        btnCancel.Visible = False
+        lblCanceling.Visible = False
+        prbCanceling.Visible = False
+        pnlCancel.Visible = False
+        SetControlsEnabled(True)
+        Notifications.NewNotification(Notifications.Type.Error, Master.eLang.GetString(99999, "Scraping stopped"),
+                                      String.Concat(Master.eLang.GetString(99999, "Scraping was stopped by an error. See the log for details."), Environment.NewLine, e.Error.Message))
+        Return True
+    End Function
+
     Private Sub CreateScrapeList_Movie(ByVal sType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal ScrapeModifiers As Structures.ScrapeModifiers)
+        If ScrapeIsRunning() Then Return
+
         Dim DataRowList As New List(Of DataRow)
         Dim ScrapeList As New List(Of ScrapeItem)
 
@@ -13080,6 +13118,8 @@ Public Class frmMain
 
 
     Private Sub CreateScrapeList_MovieSet(ByVal sType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal ScrapeModifiers As Structures.ScrapeModifiers)
+        If ScrapeIsRunning() Then Return
+
         If MovieSetArtworkFolderIsWanted(ScrapeModifiers) Then Return
         Dim DataRowList As New List(Of DataRow)
         Dim ScrapeList As New List(Of ScrapeItem)
@@ -13248,6 +13288,8 @@ Public Class frmMain
     End Sub
 
     Private Sub CreateScrapeList_TV(ByVal sType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal ScrapeModifiers As Structures.ScrapeModifiers)
+        If ScrapeIsRunning() Then Return
+
         Dim DataRowList As New List(Of DataRow)
         Dim ScrapeList As New List(Of ScrapeItem)
 
@@ -13450,6 +13492,8 @@ Public Class frmMain
     End Sub
 
     Private Sub CreateScrapeList_TVEpisode(ByVal sType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal ScrapeModifiers As Structures.ScrapeModifiers)
+        If ScrapeIsRunning() Then Return
+
         Dim DataRowList As New List(Of DataRow)
         Dim ScrapeList As New List(Of ScrapeItem)
 
@@ -13603,6 +13647,8 @@ Public Class frmMain
     End Sub
 
     Private Sub CreateScrapeList_TVSeason(ByVal sType As Enums.ScrapeType, ByVal ScrapeOptions As Structures.ScrapeOptions, ByVal ScrapeModifiers As Structures.ScrapeModifiers)
+        If ScrapeIsRunning() Then Return
+
         Dim DataRowList As New List(Of DataRow)
         Dim ScrapeList As New List(Of ScrapeItem)
 

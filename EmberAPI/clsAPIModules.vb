@@ -1011,6 +1011,13 @@ Public Class ModulesManager
     End Sub
 
     ''' <summary>
+    ''' A scraper that fails, for example because its website doesn't answer, must not stop the other scrapers and the rest of the list
+    ''' </summary>
+    Private Shared Sub LogFailedScraper(ByVal ex As Exception, ByVal moduleName As String)
+        logger.Error(ex, String.Format("[ModulesManager] {0} failed and has been skipped", moduleName))
+    End Sub
+
+    ''' <summary>
     ''' Request that enabled movie scrapers perform their functions on the supplied movie
     ''' </summary>
     ''' <param name="DBElement">Movie to be scraped</param>
@@ -1054,7 +1061,12 @@ Public Class ModulesManager
                     logger.Trace(String.Format("[ModulesManager] [ScrapeData_Movie] [Using] {0}", _externalScraperModule.ProcessorModule.ModuleName))
                     AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_Movie
 
-                    ret = _externalScraperModule.ProcessorModule.Scraper_Movie(oDBMovie, ScrapeModifiers, ScrapeType, ScrapeOptions)
+                    Try
+                        ret = _externalScraperModule.ProcessorModule.Scraper_Movie(oDBMovie, ScrapeModifiers, ScrapeType, ScrapeOptions)
+                    Catch ex As Exception
+                        LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                        ret = Nothing
+                    End Try
 
                     If ret.Cancelled Then Return ret.Cancelled
 
@@ -1155,7 +1167,12 @@ Public Class ModulesManager
                 logger.Trace(String.Format("[ModulesManager] [ScrapeData_MovieSet] [Using] {0}", _externalScraperModule.ProcessorModule.ModuleName))
                 AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_MovieSet
 
-                ret = _externalScraperModule.ProcessorModule.Scraper(oDBMovieSet, ScrapeModifiers, ScrapeType, ScrapeOptions)
+                Try
+                    ret = _externalScraperModule.ProcessorModule.Scraper(oDBMovieSet, ScrapeModifiers, ScrapeType, ScrapeOptions)
+                Catch ex As Exception
+                    LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                    ret = Nothing
+                End Try
 
                 If ret.Cancelled Then
                     logger.Trace(String.Format("[ModulesManager] [ScrapeData_MovieSet] [Cancelled] [No Scraper Results] {0}", DBElement.MovieSet.Title))
@@ -1214,7 +1231,12 @@ Public Class ModulesManager
                     logger.Trace(String.Format("[ModulesManager] [ScrapeData_TVEpisode] [Using] {0}", _externalScraperModule.ProcessorModule.ModuleName))
                     AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_TV
 
-                    ret = _externalScraperModule.ProcessorModule.Scraper_TVEpisode(oEpisode, ScrapeOptions)
+                    Try
+                        ret = _externalScraperModule.ProcessorModule.Scraper_TVEpisode(oEpisode, ScrapeOptions)
+                    Catch ex As Exception
+                        LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                        ret = Nothing
+                    End Try
 
                     If ret.Cancelled Then Return ret.Cancelled
 
@@ -1283,7 +1305,12 @@ Public Class ModulesManager
                     logger.Trace(String.Format("[ModulesManager] [ScrapeData_TVSeason] [Using] {0}", _externalScraperModule.ProcessorModule.ModuleName))
                     AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_TV
 
-                    ret = _externalScraperModule.ProcessorModule.Scraper_TVSeason(oSeason, ScrapeOptions)
+                    Try
+                        ret = _externalScraperModule.ProcessorModule.Scraper_TVSeason(oSeason, ScrapeOptions)
+                    Catch ex As Exception
+                        LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                        ret = Nothing
+                    End Try
 
                     If ret.Cancelled Then Return ret.Cancelled
 
@@ -1368,7 +1395,12 @@ Public Class ModulesManager
                     logger.Trace(String.Format("[ModulesManager] [ScrapeData_TVShow] [Using] {0}", _externalScraperModule.ProcessorModule.ModuleName))
                     AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_TV
 
-                    ret = _externalScraperModule.ProcessorModule.Scraper_TVShow(oShow, ScrapeModifiers, ScrapeType, ScrapeOptions)
+                    Try
+                        ret = _externalScraperModule.ProcessorModule.Scraper_TVShow(oShow, ScrapeModifiers, ScrapeType, ScrapeOptions)
+                    Catch ex As Exception
+                        LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                        ret = Nothing
+                    End Try
 
                     If ret.Cancelled Then Return ret.Cancelled
 
@@ -1439,7 +1471,12 @@ Public Class ModulesManager
                     If QueryScraperCapabilities_Image_Movie(_externalScraperModule, ScrapeModifiers) Then
                         AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_Movie
                         Dim aContainer As New MediaContainers.SearchResultsContainer
-                        ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, aContainer, ScrapeModifiers)
+                        Try
+                            ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, aContainer, ScrapeModifiers)
+                        Catch ex As Exception
+                            LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                            ret = Nothing
+                        End Try
                         If aContainer IsNot Nothing Then
                             ImagesContainer.MainBanners.AddRange(aContainer.MainBanners)
                             ImagesContainer.MainCharacterArts.AddRange(aContainer.MainCharacterArts)
@@ -1493,7 +1530,12 @@ Public Class ModulesManager
                 If QueryScraperCapabilities_Image_MovieSet(_externalScraperModule, ScrapeModifiers) Then
                     AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_MovieSet
                     Dim aContainer As New MediaContainers.SearchResultsContainer
-                    ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, aContainer, ScrapeModifiers)
+                    Try
+                        ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, aContainer, ScrapeModifiers)
+                    Catch ex As Exception
+                        LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                        ret = Nothing
+                    End Try
                     If aContainer IsNot Nothing Then
                         ImagesContainer.MainBanners.AddRange(aContainer.MainBanners)
                         ImagesContainer.MainCharacterArts.AddRange(aContainer.MainCharacterArts)
@@ -1577,7 +1619,12 @@ Public Class ModulesManager
                     If QueryScraperCapabilities_Image_TV(_externalScraperModule, ScrapeModifiers) Then
                         AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_TV
                         Dim aContainer As New MediaContainers.SearchResultsContainer
-                        ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, aContainer, ScrapeModifiers)
+                        Try
+                            ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, aContainer, ScrapeModifiers)
+                        Catch ex As Exception
+                            LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                            ret = Nothing
+                        End Try
                         If aContainer IsNot Nothing Then
                             ImagesContainer.EpisodeFanarts.AddRange(aContainer.EpisodeFanarts)
                             ImagesContainer.EpisodePosters.AddRange(aContainer.EpisodePosters)
@@ -1637,7 +1684,12 @@ Public Class ModulesManager
                 logger.Trace(String.Format("[ModulesManager] [ScrapeTheme_Movie] [Using] {0}", _externalScraperModule.ProcessorModule.ModuleName))
                 AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_Movie
                 Dim aList As New List(Of MediaContainers.MediaFile)
-                ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, Type, aList)
+                Try
+                    ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, Type, aList)
+                Catch ex As Exception
+                    LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                    ret = Nothing
+                End Try
                 If aList IsNot Nothing Then
                     For Each tItem In aList
                         tItem.Streams.BuildStreamVariants(True)
@@ -1675,7 +1727,12 @@ Public Class ModulesManager
                 logger.Trace(String.Format("[ModulesManager] [ScrapeTheme_TVShow] [Using] {0}", _externalScraperModule.ProcessorModule.ModuleName))
                 AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_TV
                 Dim aList As New List(Of MediaContainers.MediaFile)
-                ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, Type, aList)
+                Try
+                    ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, Type, aList)
+                Catch ex As Exception
+                    LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                    ret = Nothing
+                End Try
                 If aList IsNot Nothing Then
                     For Each tItem In aList
                         tItem.Streams.BuildStreamVariants(True)
@@ -1714,7 +1771,12 @@ Public Class ModulesManager
                 logger.Trace(String.Format("[ModulesManager] [ScrapeTrailer_Movie] [Using] {0}", _externalScraperModule.ProcessorModule.ModuleName))
                 AddHandler _externalScraperModule.ProcessorModule.ScraperEvent, AddressOf Handler_ScraperEvent_Movie
                 Dim aList As New List(Of MediaContainers.MediaFile)
-                ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, Type, aList)
+                Try
+                    ret = _externalScraperModule.ProcessorModule.Scraper(DBElement, Type, aList)
+                Catch ex As Exception
+                    LogFailedScraper(ex, _externalScraperModule.ProcessorModule.ModuleName)
+                    ret = Nothing
+                End Try
                 If aList IsNot Nothing Then
                     For Each tItem In aList
                         tItem.Streams.BuildStreamVariants()
