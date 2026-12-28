@@ -2491,7 +2491,7 @@ Public Class Database
 
         'Actors
         Using SQLcommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
-            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, C.url FROM actorlinkmovie AS A ",
+            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, B.strIMDB, B.strTMDB, C.url FROM actorlinkmovie AS A ",
                         "INNER JOIN actors AS B ON (A.idActor = B.idActor) ",
                         "LEFT OUTER JOIN art AS C ON (B.idActor = C.media_id AND C.media_type = 'actor' AND C.type = 'thumb') ",
                         "WHERE A.idMovie = ", _movieDB.ID, " ",
@@ -2504,7 +2504,9 @@ Public Class Database
                         .Name = SQLreader("strActor").ToString,
                         .Role = SQLreader("strRole").ToString,
                         .LocalFilePath = SQLreader("url").ToString,
-                        .URLOriginal = SQLreader("strThumb").ToString
+                        .URLOriginal = SQLreader("strThumb").ToString,
+                        .IMDB = SQLreader("strIMDB").ToString,
+                        .TMDB = SQLreader("strTMDB").ToString
                     }
                     _movieDB.Movie.Actors.Add(person)
                 End While
@@ -3233,7 +3235,7 @@ Public Class Database
 
         'Actors
         Using SQLcommand As SQLiteCommand = _myvideosDBConn.CreateCommand()
-            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, C.url FROM actorlinktvshow AS A ",
+            SQLcommand.CommandText = String.Concat("SELECT A.strRole, B.idActor, B.strActor, B.strThumb, B.strIMDB, B.strTMDB, C.url FROM actorlinktvshow AS A ",
                                                    "INNER JOIN actors AS B ON (A.idActor = B.idActor) ",
                                                    "LEFT OUTER JOIN art AS C ON (B.idActor = C.media_id AND C.media_type = 'actor' AND C.type = 'thumb') ",
                                                    "WHERE A.idShow = ", _TVDB.ID, " ",
@@ -3246,7 +3248,9 @@ Public Class Database
                         .Name = SQLreader("strActor").ToString,
                         .Role = SQLreader("strRole").ToString,
                         .LocalFilePath = SQLreader("url").ToString,
-                        .URLOriginal = SQLreader("strThumb").ToString
+                        .URLOriginal = SQLreader("strThumb").ToString,
+                        .IMDB = SQLreader("strIMDB").ToString,
+                        .TMDB = SQLreader("strTMDB").ToString
                     }
                     _TVDB.TVShow.Actors.Add(actor)
                 End While
