@@ -57,7 +57,8 @@ Public Class Scraper
 
                 'release the previous client (CreateAPI runs again when the API key changes)
                 If _HttpClient IsNot Nothing Then _HttpClient.Dispose()
-                _HttpClient = New HttpClient
+                'a slow answer must not hold up the whole scrape
+                _HttpClient = New HttpClient With {.Timeout = TimeSpan.FromSeconds(8)}
                 _Options = New OpenMovieDatabase.OpenMovieDatabaseOptions(addonSettings.APIKey)
                 _Client = New OpenMovieDatabase.OpenMovieDatabaseService(_HttpClient, _Options)
                 _Logger.Trace("[OMDb_Data] [CreateAPI] Client created")
@@ -131,7 +132,7 @@ Public Class Scraper
                 End If
             End If
             'Rotten Tomatoes
-            For Each tRating In Result.Ratings
+            For Each tRating In If(Result.Ratings, Enumerable.Empty(Of OpenMovieDatabase.Models.Rating)()).Where(Function(f) f?.Source IsNot Nothing AndAlso f.Value IsNot Nothing)
                 Select Case tRating.Source.ToLower
                     Case "rotten tomatoes"
                         If _addonSettings.Tomatometer Then
