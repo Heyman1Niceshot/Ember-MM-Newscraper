@@ -127,6 +127,7 @@ Public Class OFDB_Data
 
     Sub LoadSettings()
         ConfigScrapeOptions.bMainTitle = AdvancedSettings.GetBooleanSetting("DoTitle", True)
+        ConfigScrapeOptions.bMainOriginalTitle = ConfigScrapeOptions.bMainTitle
         ConfigScrapeOptions.bMainPlot = AdvancedSettings.GetBooleanSetting("DoPlot", True)
         ConfigScrapeOptions.bMainGenres = AdvancedSettings.GetBooleanSetting("DoGenres", True)
         ConfigScrapeOptions.bMainCertifications = AdvancedSettings.GetBooleanSetting("DoCert", False)
@@ -170,7 +171,6 @@ Public Class OFDB_Data
 
         LoadSettings()
 
-        Dim nMovie As New MediaContainers.Movie
         Dim FilteredOptions As Structures.ScrapeOptions = Functions.ScrapeOptionsAndAlso(ScrapeOptions, ConfigScrapeOptions)
 
         'datascraper needs imdb of movie!
@@ -179,12 +179,13 @@ Public Class OFDB_Data
             Return New Interfaces.ModuleResult_Data_Movie With {.Result = Nothing}
         End If
 
+        Dim nResult As New Interfaces.ModuleResult_Data_Movie
         If Modifier.MainNFO Then
-            nMovie = _scraper.GetMovieInfo(oDBMovie.Movie.UniqueIDs.IMDbId, FilteredOptions, oDBMovie.Language)
+            nResult = _scraper.FetchMovie(oDBMovie.Movie.UniqueIDs.IMDbId, FilteredOptions, oDBMovie.Language, Nothing)
         End If
 
         logger.Trace("[OFDB_Data] [Scraper_Movie] [Done]")
-        Return New Interfaces.ModuleResult_Data_Movie With {.Result = nMovie}
+        Return nResult
     End Function
 
     Public Sub ScraperOrderChanged() Implements Interfaces.ScraperModule_Data_Movie.ScraperOrderChanged

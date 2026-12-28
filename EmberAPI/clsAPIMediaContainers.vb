@@ -251,7 +251,7 @@ Namespace MediaContainers
             Get
                 Dim nRating = Ratings.GetDefaultRating()
                 If nRating IsNot Nothing Then
-                    Return nRating.ValueNormalized.ToString
+                    Return nRating.ValueNormalized.ToString(Globalization.CultureInfo.InvariantCulture)
                 Else
                     Return String.Empty
                 End If
@@ -1406,7 +1406,7 @@ Namespace MediaContainers
             Get
                 Dim nRating = Ratings.GetDefaultRating()
                 If nRating IsNot Nothing Then
-                    Return nRating.ValueNormalized.ToString
+                    Return nRating.ValueNormalized.ToString(Globalization.CultureInfo.InvariantCulture)
                 Else
                     Return String.Empty
                 End If
@@ -2837,7 +2837,7 @@ Namespace MediaContainers
             Get
                 Dim nRating = Ratings.GetDefaultRating()
                 If nRating IsNot Nothing Then
-                    Return nRating.ValueNormalized.ToString
+                    Return nRating.ValueNormalized.ToString(Globalization.CultureInfo.InvariantCulture)
                 Else
                     Return String.Empty
                 End If
