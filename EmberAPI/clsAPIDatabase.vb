@@ -1207,6 +1207,8 @@ Public Class Database
         If _myvideosDBConn IsNot Nothing AndAlso _myvideosDBConn.State = ConnectionState.Open Then
             Create_LookupIndex("ix_actors_name", "actors(strActor COLLATE NOCASE)")
             Create_LookupIndex("ix_episode_missing", "episode(idShow, Season, Episode) WHERE idFile = -1")
+            Create_LookupIndex("ix_episode_show", "episode(idShow)")
+            Create_LookupIndex("ix_episode_file", "episode(idFile)")
         End If
         Return isNew
     End Function
